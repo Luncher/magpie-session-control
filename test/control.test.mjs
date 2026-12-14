@@ -14,7 +14,7 @@ function run(hook, session, changes = {}, body = request(), context = {}) {
   const marked = hook(body,{session,agent:"claude",key:{id:"key-a"},options:opts,...context});
   const proof = marked[MARKER] && JSON.parse(marked[MARKER].payload);
   let rejection;
-  const cleaned = enforce(marked,{options:opts,reject:(status,message)=>{ rejection={status,message}; }});
+  const cleaned = enforce(marked,{state:{},options:opts,reject:(status,message)=>{ rejection={status,message}; }});
   delete original[MARKER];
   assert.deepEqual(cleaned,original);
   assert.equal(MARKER in cleaned,false);
@@ -115,7 +115,7 @@ test("the exact package options example is usable without generating a key",asyn
   const pkg = JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
   const body = createHook()(request(),{session:"example",options:pkg.magpie.options});
   let rejected;
-  const cleaned = enforce(body,{options:pkg.magpie.options,reject:s=>{rejected=s;}});
+  const cleaned = enforce(body,{state:{},options:pkg.magpie.options,reject:s=>{rejected=s;}});
   assert.equal(rejected,undefined);
   assert.equal(MARKER in cleaned,false);
 });
@@ -125,7 +125,7 @@ test("client marker is overwritten; missing, forged, tampered and stale proofs f
   assert.equal(run(hook,"a",{},body).status,200);
   function check(body) {
     let status=200;
-    const out=enforce(body,{options,reject:s=>{status=s;}});
+    const out=enforce(body,{state:{},options,reject:s=>{status=s;}});
     assert.equal(MARKER in out,false);
     return status;
   }
@@ -139,7 +139,7 @@ test("client marker is overwritten; missing, forged, tampered and stale proofs f
   assert.equal(check(future),503);
   const mismatch=hook(request(),{session:"a",options});
   let status;
-  enforce(mismatch,{options:{...options,dailyNewSessions:99},reject:s=>{status=s;}});
+  enforce(mismatch,{state:{},options:{...options,dailyNewSessions:99},reject:s=>{status=s;}});
   assert.equal(status,503);
 });
 test("host recreation starts a fresh in-memory ledger",()=>{

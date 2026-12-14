@@ -1,6 +1,6 @@
 # magpie-session-control
 
-限制 Magpie 网关**每天首次接纳的客户端会话数量**。一个插件包，安装一次，无需修改 Magpie 源码。兼容 Claude TUI 的普通网关请求链，也可用于其他经过同一请求链的客户端。
+限制 Magpie 网关**每天首次接纳的客户端会话数量**。一个插件包，安装一次，无需修改 Magpie 源码。兼容 Claude TUI 的普通网关请求链，也可用于其他经过同一请求链的客户端；目录统一支持 Messages、Chat Completions 和 Responses 协议。
 
 ## 规则
 
@@ -9,7 +9,7 @@
 - 超限返回 HTTP 429；已接纳的会话继续可用，跨天也不占新一天的名额。
 - `rejectMissingSession: true`：缺少会话 ID 返回 HTTP 400。
 - `rejectMissingSession: false`：缺少会话 ID 直接放行且不计数，额度耗尽后也一样。
-- `dailyNewSessions: 0`：停止接纳新会话，已接纳的会话继续可用。关闭整个限制请使用 `enabled: false`。
+- `dailyNewSessions: 0`：停止接纳新会话，已接纳的会话继续可用。关闭会话限额请使用 `enabled: false`；目录替换由独立开关控制。
 - 上游报错、请求取消或后面的插件拒绝请求不退回名额；相同会话重试仍然可以使用原名额。
 
 ## 会话身份
@@ -31,11 +31,13 @@
   "enabled": true,
   "dailyNewSessions": 20,
   "timezone": "Asia/Shanghai",
-  "rejectMissingSession": true
+  "rejectMissingSession": true,
+  "normalizeClientPaths": false,
+  "unifiedClientDir": "/workspace/client-project"
 }
 ```
 
-**无需填写 `signingKey`。** 从 0.1.1 起，未填写、空字符串或 `null` 都使用插件内置的默认值；旧配置中的 `"signingKey": ""` 可以保留，也可以删除。
+**无需填写 `signingKey`。** 未填写、空字符串或 `null` 都使用插件内置的默认值；旧配置中的 `"signingKey": ""` 可以保留，也可以删除。
 
 命令行安装：
 
@@ -53,6 +55,8 @@ magpie plugin options /Users/chen.lin/work/magpie-session-control '{"enabled":tr
 | `dailyNewSessions` | `20` | 每个自然日首次接纳的会话数，非负整数 |
 | `timezone` | `Asia/Shanghai` | Bun 支持的 IANA 时区，如 `UTC` |
 | `rejectMissingSession` | `true` | 缺少 `ctx.session` 时是否拒绝 |
+| `normalizeClientPaths` | `false` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
+| `unifiedClientDir` | `/workspace/client-project` | 网关上必须不存在的统一绝对路径 |
 | `signingKey` | 内置默认值 | 可选；自定义时须为 64 个十六进制字符。省略、空字符串或 `null` 均使用默认值 |
 
 Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入口。该内置功能是 Magpie 的请求处理组件，本项目仍然只安装一个扩展插件。建议把本插件排在插件列表最前面，以尽早去掉临时字段，避免其他 middleware 提前结束请求链。
@@ -68,19 +72,19 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
 
 当前 hooks 能读会话身份但不能拒绝，middleware 能拒绝但拿不到 `ctx.session`，且 middleware 的运行时池不能承担一致的全局计数。`package.json` 同时声明两个入口，两者共用这一份插件 options。
 
-临时字段名为 `__magpie_session_control_v1`。hooks 总会覆盖客户端带来的同名字段；middleware 通过 HMAC-SHA256 校验结果，并在放行前删除字段。模型、系统提示词、消息、工具与工具选择均保持原样。
+临时字段名为 `__magpie_session_control_v1`。hooks 总会覆盖客户端带来的同名字段；middleware 通过 HMAC-SHA256 校验结果，并在放行前删除字段。关闭目录替换时，模型、系统提示词、消息、工具与工具选择均保持原样；启用后的修改范围见下文。
 
 内置默认值随源代码公开，用于两个入口的一致性校验，不提供秘密密钥的防伪保证。正常执行的 hooks 仍会覆盖客户端同名字段；但 hooks 失效时，知晓默认值的客户端可以伪造结果。如需保留防伪能力，可选填自己的随机密钥：`node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'`。已有自定义密钥继续有效。
 
-只对小型计数结果签名，不遍历、哈希或记录整段对话。临时结果有效期为两分钟，允许五秒的时钟偏差；它在正常执行链中不会发给客户端或上游。它不是可对外颁发的授权令牌：不绑定请求正文，也不维护重放列表。其他安装的插件与网关内部日志属于可信环境，不应向客户端公开这些临时结果。
+只对计数结果和可选的目录映射签名，不哈希或记录整段对话。目录替换开启时需要遍历请求中的字符串。临时结果有效期为两分钟，允许五秒的时钟偏差；它在正常执行链中不会发给客户端或上游。它不是可对外颁发的授权令牌：不绑定请求正文，也不维护重放列表。其他安装的插件与网关内部日志属于可信环境，不应向客户端公开这些临时结果。
 
 启用限制时，缺少结果、签名不符、过期、无效配置或 hooks 失败均由正常工作的 middleware 返回 HTTP 503，避免把“未完成检查”当成“允许”。middleware 自身无法加载、抛错、超时，或整个 middleware 功能被禁用时，Magpie 的宿主机制会放行；本插件无法改变宿主策略。因此不要将它当作独立于 Magpie 插件运行状态的强制访问控制边界。
 
 ## 状态与生命周期
 
-全部状态只保存在 **一个 Bun plugin host 的内存**，不写数据库或会话文件。Magpie 重启、Bun host 崩溃或重启、插件重载都会清空计数和已接纳集合；修改本插件配置也可能触发宿主重启。多个 Magpie 进程/实例分别计数。
+计数、已接纳会话和目录映射只保存在 **一个 Bun plugin host 的内存**，不写数据库或会话文件。Magpie 重启、Bun host 崩溃或重启、插件重载都会清空计数和已接纳集合；修改本插件配置也可能触发宿主重启。多个 Magpie 进程/实例分别计数。
 
-为了让历史会话始终继续可用，已接纳会话不会自动过期；内存占用随累计接纳会话数增长，每日桶也会保留，防止时钟回拨把当天额度重置。关闭限制期间不登记新会话，重新启用后这些会话第一次出现仍会算新增。
+为了让历史会话始终继续可用，已接纳会话不会自动过期；内存占用随累计接纳会话数增长，每日桶也会保留，防止时钟回拨把当天额度重置。关闭会话限额期间不登记新会话，重新启用后这些会话第一次出现仍会算新增。目录替换仍按自己的开关执行。
 
 本插件作用于经过 hooks → middleware 的客户端网关请求，不按最终路由的提供商筛选。Magpie 内部直接发起的请求及绕过该链的特殊通道不在其范围内。它限制显式会话 ID 的新增数；多个真实对话复用同一 ID 时会被看作同一会话。
 
@@ -101,3 +105,67 @@ npm run test:integration -- /path/to/magpie
 ## 独立仓库
 
 本目录可直接作为独立 Git 仓库使用。`package.json`、入口、共享逻辑、测试、脚本与文档均在本目录内；集成测试通过路径参数引用本地 Magpie，不在项目内硬编码 Magpie 源码位置。发布 npm 包时 `files` 仅包含运行文件、README 和许可证。
+
+
+## 客户端项目目录统一
+
+在插件选项中保存以下配置，停用/启用一次以重新加载两个入口：
+
+```json
+{
+  "enabled": true,
+  "dailyNewSessions": 20,
+  "timezone": "Asia/Shanghai",
+  "rejectMissingSession": true,
+  "normalizeClientPaths": true,
+  "unifiedClientDir": "/Users/chen.lin/work/magpie"
+}
+```
+
+`normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/Users/chen.lin/work/magpie/src/main.ts`。
+
+### 根目录与会话映射
+
+- 原根目录复用 Magpie 的 `ctx.cwd`，插件不从用户文字或工具参数猜根目录。没有目录且没有历史映射时跳过替换。
+- 映射按 `[ctx.key.id, ctx.agent, ctx.session]` 隔离。每次请求使用自己的映射，并发客户端的返回路径不会混用。缺少会话 ID 且允许放行时，仅使用当次请求的目录。
+- 同一会话记住首次接纳的根目录。进入它的子目录保留相对后缀；后续请求没携带目录仍复用映射。切换到原根目录以外返回 409，需使用新会话 ID。
+- `unifiedClientDir` 必须是网关上不存在的绝对 POSIX 路径，不允许 `.`、`..` 或尾斜杠。文件、目录或符号链接已存在时返回 503；插件不会创建它。
+- `enabled` 管理会话限额，`normalizeClientPaths` 独立控制目录替换。`enabled: false` 不会关闭已开启的目录替换。
+
+### 请求替换范围
+
+替换系统提示词、环境说明、用户消息、历史助手消息、工具调用参数、工具结果和工具描述中匹配的原根目录及其子路径。其他目录保留，不扫描替换所有绝对路径。
+
+工具 Schema 只改写 `description`，保留结构约束和枚举。工具名、模型、ID、URL、二进制数据、已签名 thinking 和加密块保留原样。这些受保护位置出现的原目录也会保留。
+
+替换发生在 middleware；携带真实目录的临时字段被删除后，正文才进入 Claude bridge。统一目录不存在时，桥接层走网关自己的临时工作目录分支。插件不改写 `ctx.cwd`、不修改 Claude Code 启动参数，也不创建工作目录。其他插件若在此之后重新加入原目录，或提前删除临时字段，会影响处理结果；建议本插件排在 middleware 列表最前面。
+
+### 响应还原范围
+
+支持客户端 **Anthropic Messages、OpenAI Chat Completions、Responses** 的普通 HTTP JSON 和 SSE，与最终使用的上游协议无关。Codex 可以继续使用 Responses，无需改成 Chat Completions。Gemini 等其他客户端协议在开启目录替换时返回 400；Responses WebSocket 通道未单独验证。
+
+| 响应内容 | 处理方式 |
+| --- | --- |
+| 完整 JSON 的普通回答文本 | 将统一目录还原为当前客户端真实目录，包括 Messages 文本块、Chat message 内容与 refusal、Responses message 的 output_text 与 refusal |
+| 流式普通回答文本 | 仅还原统一根路径及其右侧匹配边界都在同一片段里的匹配；按文本块、choice、item/content index 分开记录左侧字符，避免误匹配 |
+| 流式跨片段的路径，或恰好在片段末尾结束的根路径 | 保留原样；不缓存、不丢弃普通文本，不改写结束事件 |
+| Responses 完整文本及快照 | 还原 output_text/refusal 的 done、content_part、message item 和 completed/incomplete/failed 中的完整正文；这不会追溯修改客户端已经拼接的 delta |
+| 工具调用参数 | 还原当前客户端真实路径，处理方式见下表 |
+| thinking、reasoning、签名和加密内容 | 保留原样 |
+| ID、工具名、usage、finish_reason、sequence_number、obfuscation 等协议元数据 | 保留原样 |
+
+| 协议 | 工具参数还原 |
+| --- | --- |
+| Messages | JSON 的 `content[].tool_use.input`；SSE 的工具块初值及 `input_json_delta.partial_json`。同一工具块的参数片段暂存到 JSON 完整后返回 |
+| Chat Completions | JSON 的 `message.tool_calls[].function.arguments` 和旧版 `message.function_call.arguments`；SSE 按 choice、tool index/ID 分开暂存参数，兼容 ID/index 别名和交错工具。缺少 index 与 ID 的非标准片段只能按数组位置处理 |
+| Responses | `function_call.arguments`、`custom_tool_call.input`；函数 JSON 片段按 item ID/output index 暂存，自由文本工具使用路径尾部暂存；同时处理参数 done、item 和最终 response 快照 |
+
+普通文本参考 Magpie 脱敏对文本身份和匹配边界的处理，但现有 middleware 一次只能返回一个事件，没有补发及流结束回调，因此普通文本不做跨片段缓存。工具 JSON 仍在参数完整前返回空增量；自由文本工具保留原有处理方式。
+
+Windows 客户端目录支持反斜杠、混合或重复分隔符和大小写变体。还原后的路径使用 `C:/Users/...` 形式；不转换操作系统或 shell 命令语法。
+
+### 验证
+
+回归样本包含 85 个唯一线上目录，覆盖 macOS/Linux 风格路径、Windows 盘符、中文、空格及相似目录前缀。实际 Bun hook + moejs 集成测试覆盖请求替换、JSON/SSE 工具参数还原、普通回答文本及多个客户端的目录隔离。
+
+具体命令、结果及验证限制见 [TESTING.md](TESTING.md)。插件无需修改 Magpie 核心或客户端连接地址，也不增加监听端口。

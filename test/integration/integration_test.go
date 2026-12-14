@@ -2,6 +2,8 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +148,434 @@ func TestBunAndMoejs(t *testing.T) {
 	for _, state := range middleware.States() {
 		if state.Failures != 0 || state.Error != "" {
 			t.Errorf("middleware failed after option changes: %+v", state)
+		}
+	}
+	options["normalizeClientPaths"] = true
+	options["enabled"] = false
+	options["unifiedClientDir"] = filepath.Join(t.TempDir(), "nonexistent-project")
+	if err := plugin.SetOptions(source, options); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	virtual := options["unifiedClientDir"].(string)
+	// Two concurrent request-owned runtimes must restore their own roots,
+	// including when SSE tool argument JSON is split inside the root path.
+	var pathWG sync.WaitGroup
+	// Stay below the shared hook host's 128 live-run limit as fixtures grow.
+	pathSlots := make(chan struct{}, 16)
+	roots := []string{"/client/alice/项目", "/client/bob/project"}
+	fixture, err := os.ReadFile(filepath.Join(source, "test", "online-paths.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var online []string
+	if err := json.Unmarshal(fixture, &online); err != nil {
+		t.Fatal(err)
+	}
+	roots = append(roots, online...)
+	for _, protocol := range []string{"anthropic", "chat"} {
+		for i, root := range roots {
+			pathSlots <- struct{}{}
+			pathWG.Go(func() {
+				defer func() { <-pathSlots }()
+				repetitions := 16
+				if i < 2 {
+					repetitions = 16000
+				}
+				expectedRoot := strings.ReplaceAll(root, "\\", "/")
+				if len(expectedRoot) > 1 && expectedRoot[1] == ':' {
+					for strings.Contains(expectedRoot, "//") {
+						expectedRoot = strings.ReplaceAll(expectedRoot, "//", "/")
+					}
+				}
+				requestBody := map[string]any{"model": "claude-test", "system": "Primary working directory: " + root, "messages": []any{map[string]string{"role": "user", "content": strings.Repeat("Read "+root+"/main.ts\n", repetitions)}}, "tools": []map[string]any{{"name": "read", "description": "Read " + root, "input_schema": map[string]string{"type": "object"}}}}
+				if protocol == "chat" {
+					delete(requestBody, "system")
+					requestBody["messages"] = []any{map[string]string{"role": "system", "content": "CWD: " + root}, map[string]string{"role": "user", "content": strings.Repeat("Read "+root+"/main.ts\n", repetitions)}}
+					requestBody["tools"] = []any{map[string]any{"type": "function", "function": map[string]any{"name": "read", "description": "Read " + root, "parameters": map[string]string{"type": "object"}}}}
+				}
+				input, _ := json.Marshal(requestBody)
+				h := plugin.GatewayBegin(t.Context(), input, plugin.GatewayContext{Protocol: protocol, Session: fmt.Sprintf("path-%s-%d", protocol, i), Cwd: root})
+				if h == nil {
+					t.Error("path hook absent")
+					return
+				}
+				defer h.Close()
+				r := middleware.Begin(middleware.Info{Protocol: protocol})
+				if r == nil {
+					t.Error("path middleware absent")
+					return
+				}
+				defer r.End()
+				out, rej := r.Request(h.Body)
+				if rej != nil {
+					t.Errorf("path request rejected: %+v", rej)
+					return
+				}
+				if strings.Contains(string(out), root) || strings.Contains(string(out), "__magpie_session_control") || !strings.Contains(string(out), virtual) {
+					t.Errorf("request not normalized: %s", out)
+					return
+				}
+				recorder := httptest.NewRecorder()
+				w, finish := r.Wrap(recorder)
+				w.Header().Set("Content-Type", "text/event-stream")
+				args, _ := json.Marshal(map[string]string{"path": virtual + "/src/main.ts"})
+				emit := func(kind string, event any) {
+					data, _ := json.Marshal(event)
+					fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
+				}
+				if protocol == "chat" {
+					for partIndex, part := range []string{string(args[:len(args)/2]), string(args[len(args)/2:])} {
+						call := map[string]any{"index": 0, "function": map[string]string{"arguments": part}}
+						if partIndex == 0 {
+							call["id"] = "call"
+							call["type"] = "function"
+							call["function"].(map[string]string)["name"] = "read"
+						}
+						emit("", map[string]any{"id": "completion", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{call}}, "finish_reason": nil}}})
+					}
+					emit("", map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}})
+					fmt.Fprint(w, "data: [DONE]\n\n")
+				} else {
+					emit("content_block_start", map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "tool_use", "id": "call", "name": "read", "input": map[string]any{}}})
+					for _, part := range []string{string(args[:len(args)/2]), string(args[len(args)/2:])} {
+						emit("content_block_delta", map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]string{"type": "input_json_delta", "partial_json": part}})
+					}
+					emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 1})
+				}
+				finish()
+				var joined strings.Builder
+				for _, line := range strings.Split(recorder.Body.String(), "\n") {
+					if !strings.HasPrefix(line, "data: ") {
+						continue
+					}
+					var event struct {
+						Delta struct {
+							PartialJSON string `json:"partial_json"`
+						} `json:"delta"`
+						Choices []struct {
+							Delta struct {
+								ToolCalls []struct {
+									Function struct {
+										Arguments string `json:"arguments"`
+									} `json:"function"`
+								} `json:"tool_calls"`
+							} `json:"delta"`
+						} `json:"choices"`
+					}
+					if line == "data: [DONE]" {
+						continue
+					}
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+						t.Error(err)
+					}
+					joined.WriteString(event.Delta.PartialJSON)
+					for _, choice := range event.Choices {
+						for _, call := range choice.Delta.ToolCalls {
+							joined.WriteString(call.Function.Arguments)
+						}
+					}
+				}
+				var restored map[string]string
+				if err := json.Unmarshal([]byte(joined.String()), &restored); err != nil || restored["path"] != expectedRoot+"/src/main.ts" {
+					t.Errorf("SSE restoration: %s (%v)", joined.String(), err)
+				}
+				plain := httptest.NewRecorder()
+				whole, done := r.Wrap(plain)
+				whole.Header().Set("Content-Type", "application/json")
+				if protocol == "chat" {
+					arguments, _ := json.Marshal(map[string]string{"path": virtual + "/file.ts"})
+					json.NewEncoder(whole).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call", "type": "function", "function": map[string]string{"name": "read", "arguments": string(arguments)}}}}}}})
+				} else {
+					json.NewEncoder(whole).Encode(map[string]any{"content": []any{map[string]any{"type": "tool_use", "input": map[string]string{"path": virtual + "/file.ts"}}}})
+				}
+				done()
+				wholeText := plain.Body.String()
+				if protocol == "chat" {
+					var reply struct {
+						Choices []struct {
+							Message struct {
+								ToolCalls []struct {
+									Function struct {
+										Arguments string `json:"arguments"`
+									} `json:"function"`
+								} `json:"tool_calls"`
+							} `json:"message"`
+						} `json:"choices"`
+					}
+					if err := json.Unmarshal(plain.Body.Bytes(), &reply); err != nil {
+						t.Error(err)
+					} else if len(reply.Choices) > 0 && len(reply.Choices[0].Message.ToolCalls) > 0 {
+						wholeText = reply.Choices[0].Message.ToolCalls[0].Function.Arguments
+					}
+				}
+				if !strings.Contains(wholeText, expectedRoot+"/file.ts") {
+					t.Errorf("whole restoration: %s", plain.Body.String())
+				}
+			})
+		}
+	}
+	pathWG.Wait()
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("path middleware failed open: %+v", state)
+		}
+		t.Logf("path normalization: calls=%d failures=%d", state.Calls, state.Failures)
+	}
+}
+
+func TestResponsesBunAndMoejs(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	virtual := filepath.Join(t.TempDir(), "nonexistent-project")
+	options := map[string]any{"enabled": false, "normalizeClientPaths": true, "unifiedClientDir": virtual}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plugin.ListPath(), list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	fixture, err := os.ReadFile(filepath.Join(source, "test", "online-paths.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roots []string
+	if err := json.Unmarshal(fixture, &roots); err != nil {
+		t.Fatal(err)
+	}
+	for i, root := range roots {
+		expected := strings.ReplaceAll(root, "\\", "/")
+		if len(expected) > 1 && expected[1] == ':' {
+			for strings.Contains(expected, "//") {
+				expected = strings.ReplaceAll(expected, "//", "/")
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"model": "test", "instructions": "CWD: " + root, "input": []any{map[string]string{"role": "user", "content": "read " + root + "/file.ts"}, map[string]any{"type": "reasoning", "encrypted_content": "opaque", "summary": []any{}}}})
+		h := plugin.GatewayBegin(t.Context(), body, plugin.GatewayContext{Protocol: "responses", Cwd: root, Session: fmt.Sprintf("resp-%d", i)})
+		if h == nil {
+			t.Fatal("Responses hook absent")
+		}
+		r := middleware.Begin(middleware.Info{Protocol: "responses"})
+		if r == nil {
+			h.Close()
+			t.Fatal("Responses middleware absent")
+		}
+		out, reject := r.Request(h.Body)
+		if reject != nil {
+			r.End()
+			h.Close()
+			t.Fatalf("Responses rejected: %+v", reject)
+		}
+		if strings.Contains(string(out), "__magpie_session_control") || !strings.Contains(string(out), virtual) {
+			t.Fatalf("Responses request not normalized: %s", out)
+		}
+		arg, _ := json.Marshal(map[string]string{"path": virtual + "/file.ts"})
+		item := map[string]any{"type": "function_call", "id": "fc", "call_id": "call", "name": "read", "arguments": string(arg)}
+		recorder := httptest.NewRecorder()
+		w, finish := r.Wrap(recorder)
+		w.Header().Set("Content-Type", "text/event-stream")
+		emit := func(event map[string]any) {
+			data, _ := json.Marshal(event)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], data)
+		}
+		emit(map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "fc", "type": "function_call", "arguments": ""}})
+		for _, part := range []string{string(arg[:len(arg)/2]), string(arg[len(arg)/2:])} {
+			emit(map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc", "output_index": 0, "delta": part})
+		}
+		emit(map[string]any{"type": "response.function_call_arguments.done", "item_id": "fc", "output_index": 0, "arguments": string(arg)})
+		emit(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item})
+		patch := "*** Update File: " + virtual + "/file.ts\n"
+		for _, part := range []string{patch[:len(patch)/2], patch[len(patch)/2:]} {
+			emit(map[string]any{"type": "response.custom_tool_call_input.delta", "item_id": "ct", "output_index": 1, "delta": part})
+		}
+		emit(map[string]any{"type": "response.custom_tool_call_input.done", "item_id": "ct", "output_index": 1, "input": patch})
+		emit(map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp", "output": []any{item}, "usage": map[string]int{"total_tokens": 4}}})
+		finish()
+		var arguments, raw strings.Builder
+		for _, line := range strings.Split(recorder.Body.String(), "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var event map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+				t.Fatal(err)
+			}
+			switch event["type"] {
+			case "response.function_call_arguments.delta":
+				arguments.WriteString(event["delta"].(string))
+			case "response.custom_tool_call_input.delta":
+				raw.WriteString(event["delta"].(string))
+			case "response.function_call_arguments.done":
+				var got map[string]string
+				json.Unmarshal([]byte(event["arguments"].(string)), &got)
+				if got["path"] != expected+"/file.ts" {
+					t.Errorf("done arguments not restored: %v", got)
+				}
+			case "response.custom_tool_call_input.done":
+				if event["input"] != "*** Update File: "+expected+"/file.ts\n" {
+					t.Errorf("custom done not restored: %v", event)
+				}
+			case "response.output_item.done":
+				var got map[string]string
+				json.Unmarshal([]byte(event["item"].(map[string]any)["arguments"].(string)), &got)
+				if got["path"] != expected+"/file.ts" {
+					t.Errorf("item snapshot not restored: %v", got)
+				}
+			}
+		}
+		var got map[string]string
+		if err := json.Unmarshal([]byte(arguments.String()), &got); err != nil || got["path"] != expected+"/file.ts" {
+			t.Errorf("Responses SSE restore: %s (%v)", arguments.String(), err)
+		}
+		if raw.String() != "*** Update File: "+expected+"/file.ts\n" {
+			t.Errorf("custom tool deltas: %q", raw.String())
+		}
+		plain := httptest.NewRecorder()
+		whole, done := r.Wrap(plain)
+		whole.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(whole).Encode(map[string]any{"output": []any{item}})
+		done()
+		var reply struct {
+			Output []struct {
+				Arguments string `json:"arguments"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(plain.Body.Bytes(), &reply); err != nil || len(reply.Output) != 1 {
+			t.Fatalf("whole response invalid: %s", plain.Body.String())
+		}
+		json.Unmarshal([]byte(reply.Output[0].Arguments), &got)
+		if got["path"] != expected+"/file.ts" {
+			t.Errorf("whole response path: %+v", got)
+		}
+		r.End()
+		h.Close()
+	}
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("Responses failed open: %+v", state)
+		}
+		t.Logf("Responses: calls=%d failures=%d", state.Calls, state.Failures)
+	}
+}
+
+// Ordinary replies use the actual moejs JSON/SSE writer, without credentials
+// or an upstream. Cross-chunk text remains untouched rather than held/lost.
+func TestNarrativeRestoration(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	virtual := filepath.Join(t.TempDir(), "virtual-project")
+	options := map[string]any{"enabled": false, "normalizeClientPaths": true, "unifiedClientDir": virtual}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	for _, protocol := range []string{"anthropic", "chat", "responses"} {
+		for _, root := range []string{"/Users/alice/project", "D:/My Work/中文"} {
+			t.Run(protocol+root, func(t *testing.T) {
+				body, _ := json.Marshal(map[string]any{"model": "test", "messages": []any{}, "input": []any{}})
+				h := plugin.GatewayBegin(t.Context(), body, plugin.GatewayContext{Protocol: protocol, Cwd: root, Session: protocol + root})
+				if h == nil {
+					t.Fatal("hook absent")
+				}
+				defer h.Close()
+				r := middleware.Begin(middleware.Info{Protocol: protocol})
+				if r == nil {
+					t.Fatal("middleware absent")
+				}
+				defer r.End()
+				if _, reject := r.Request(h.Body); reject != nil {
+					t.Fatalf("rejected: %+v", reject)
+				}
+				text := "Read " + virtual + "/main.ts; "
+				want := "Read " + root + "/main.ts; "
+				whole := map[string]any{}
+				switch protocol {
+				case "anthropic":
+					whole["content"] = []any{map[string]string{"type": "text", "text": text}, map[string]string{"type": "thinking", "thinking": virtual, "signature": "keep"}}
+				case "chat":
+					whole["choices"] = []any{map[string]any{"message": map[string]string{"content": text, "reasoning_content": virtual}}}
+				case "responses":
+					whole["output"] = []any{map[string]any{"type": "message", "content": []any{map[string]string{"type": "output_text", "text": text}}}, map[string]string{"type": "reasoning", "encrypted_content": virtual}}
+				}
+				rec := httptest.NewRecorder()
+				w, done := r.Wrap(rec)
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(whole)
+				done()
+				if !strings.Contains(rec.Body.String(), want) || !strings.Contains(rec.Body.String(), virtual) {
+					t.Fatalf("whole reply: %s", rec.Body.String())
+				}
+				rec = httptest.NewRecorder()
+				w, done = r.Wrap(rec)
+				w.Header().Set("Content-Type", "text/event-stream")
+				emit := func(event any) { b, _ := json.Marshal(event); fmt.Fprintf(w, "data: %s\n\n", b) }
+				pieces := []string{text, "read /work", "space/client-project/file ", virtual, "-other "}
+				for _, piece := range pieces {
+					switch protocol {
+					case "anthropic":
+						emit(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "text_delta", "text": piece}})
+					case "chat":
+						emit(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": piece}}}})
+					case "responses":
+						emit(map[string]any{"type": "response.output_text.delta", "item_id": "msg", "content_index": 0, "delta": piece})
+					}
+				}
+				switch protocol {
+				case "anthropic":
+					emit(map[string]any{"type": "content_block_stop", "index": 0})
+					emit(map[string]string{"type": "message_stop"})
+				case "chat":
+					emit(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
+					fmt.Fprint(w, "data: [DONE]\n\n")
+				case "responses":
+					emit(map[string]any{"type": "response.output_text.done", "text": text})
+					emit(map[string]any{"type": "response.completed", "response": whole})
+				}
+				done()
+				var joined strings.Builder
+				for _, line := range strings.Split(rec.Body.String(), "\n") {
+					if !strings.HasPrefix(line, "data: {") {
+						continue
+					}
+					var e map[string]any
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &e); err != nil {
+						t.Fatal(err)
+					}
+					switch protocol {
+					case "anthropic":
+						if d, ok := e["delta"].(map[string]any); ok {
+							joined.WriteString(d["text"].(string))
+						}
+					case "chat":
+						if choices, ok := e["choices"].([]any); ok {
+							for _, c := range choices {
+								d := c.(map[string]any)["delta"].(map[string]any)
+								if s, ok := d["content"].(string); ok {
+									joined.WriteString(s)
+								}
+							}
+						}
+					case "responses":
+						if e["type"] == "response.output_text.delta" {
+							joined.WriteString(e["delta"].(string))
+						}
+					}
+				}
+				if got := joined.String(); got != want+strings.Join(pieces[1:], "") {
+					t.Fatalf("SSE text mismatch: %q", got)
+				}
+			})
+		}
+	}
+	for _, s := range middleware.States() {
+		if s.Failures != 0 || s.Error != "" {
+			t.Errorf("failed open: %+v", s)
 		}
 	}
 }

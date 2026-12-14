@@ -1,6 +1,6 @@
 {
   "name": "magpie-session-control",
-  "version": "0.1.1",
+  "version": "0.4.1",
   "description": "Limit daily newly admitted Magpie client sessions",
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,9 @@
       "enabled": true,
       "dailyNewSessions": 20,
       "timezone": "Asia/Shanghai",
-      "rejectMissingSession": true
+      "rejectMissingSession": true,
+      "normalizeClientPaths": false,
+      "unifiedClientDir": "/workspace/client-project"
     }
   },
   "engines": {"node": ">=20"}
