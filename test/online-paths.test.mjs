@@ -6,7 +6,7 @@ import {onRequest,onResponse,onEvent} from "../limit.middleware.mjs";
 import {cleanRoot,translateText,pathMapping} from "../lib/paths.mjs";
 
 const virtual="/workspace/client-project";
-const options={normalizeClientPaths:true,enabled:false};
+const options={normalizeClientPaths:true,enabled:false,unifiedClientDir:virtual};
 function request(hook,cwd,session,body) {
   let rejection;
   const ctx={state:{},options,reject:(status,message)=>{rejection={status,message};}};

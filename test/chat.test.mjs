@@ -7,7 +7,7 @@ import {onlinePaths} from "./online-paths.mjs";
 
 const virtual="/workspace/client-project";
 const root="/home/alice/project";
-const options={enabled:false,normalizeClientPaths:true};
+const options={enabled:false,normalizeClientPaths:true,unifiedClientDir:virtual};
 const context=(directory=root)=>({state:{pathMapping:pathMapping(directory,virtual)}});
 function request(cwd=root,body={messages:[]},protocol="chat") {
   const marked=createHook()(structuredClone(body),{protocol,cwd,session:"chat-session",options});
@@ -87,7 +87,8 @@ test("legacy streamed function_call, no mapping, usage and reasoning chunks",()=
   const a=onEvent(make('{"path":"/workspace/'),ctx);
   const b=onEvent(make('client-project/a"}'),ctx);
   assert.equal(JSON.parse(a.choices[0].delta.function_call.arguments+b.choices[0].delta.function_call.arguments).path,root+"/a");
-  for(const event of [{choices:[],usage:{total_tokens:4}}, {choices:[{index:0,delta:{content:virtual,reasoning_content:virtual}}]}]) assert.deepEqual(onEvent(event,ctx),event);
+  const usage={choices:[],usage:{total_tokens:4}};assert.deepEqual(onEvent(usage,ctx),usage);
+  assert.deepEqual(onEvent({choices:[{index:0,delta:{content:virtual,reasoning_content:virtual}}]},ctx),{choices:[{index:0,delta:{content:root,reasoning_content:virtual}}]});
   const body=chunk([{index:0,function:{arguments:JSON.stringify({path:virtual})}}]);
   assert.deepEqual(onEvent(body,{state:{}}),body);
 });

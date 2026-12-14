@@ -461,7 +461,7 @@ func TestResponsesBunAndMoejs(t *testing.T) {
 }
 
 // Ordinary replies use the actual moejs JSON/SSE writer, without credentials
-// or an upstream. Cross-chunk text remains untouched rather than held/lost.
+// or an upstream. Split markers use the configured directory, not a constant.
 func TestNarrativeRestoration(t *testing.T) {
 	source := os.Getenv("SESSION_CONTROL_SOURCE")
 	virtual := filepath.Join(t.TempDir(), "virtual-project")
@@ -515,7 +515,10 @@ func TestNarrativeRestoration(t *testing.T) {
 				w, done = r.Wrap(rec)
 				w.Header().Set("Content-Type", "text/event-stream")
 				emit := func(event any) { b, _ := json.Marshal(event); fmt.Fprintf(w, "data: %s\n\n", b) }
-				pieces := []string{text, "read /work", "space/client-project/file ", virtual, "-other "}
+				pieces := []string{text, "/", virtual[1:], ".。 ", "https:/", "/example.com ", virtual, "-other "}
+				for _, char := range virtual {
+					pieces = append(pieces, string(char))
+				}
 				for _, piece := range pieces {
 					switch protocol {
 					case "anthropic":
@@ -567,7 +570,7 @@ func TestNarrativeRestoration(t *testing.T) {
 						}
 					}
 				}
-				if got := joined.String(); got != want+strings.Join(pieces[1:], "") {
+				if got := joined.String(); got != strings.ReplaceAll(strings.Join(pieces, ""), virtual, root) {
 					t.Fatalf("SSE text mismatch: %q", got)
 				}
 			})

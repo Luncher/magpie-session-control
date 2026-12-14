@@ -9,7 +9,7 @@ const context=()=>({state:{pathMapping:pathMapping(root,virtual)}});
 const item=(argumentsText)=>({type:"function_call",id:"fc-1",call_id:"call-1",name:"read",arguments:argumentsText});
 const args=JSON.stringify({path:virtual+"/中文/main.ts"});
 test("Responses requests normalize instructions, input text, calls and tool outputs",()=>{
-  const options={enabled:false,normalizeClientPaths:true};
+  const options={enabled:false,normalizeClientPaths:true,unifiedClientDir:virtual};
   const body={model:"model",instructions:`CWD: ${root}`,previous_response_id:"resp-1",input:[
     {role:"user",content:[{type:"input_text",text:`<cwd>${root}</cwd>`}]},
     item(JSON.stringify({path:root+"/file"})),{type:"function_call_output",call_id:"call-1",output:root+"/file"},
@@ -88,10 +88,10 @@ test("Responses raw tool tails stay with their own item and preserve boundaries"
   assert.equal(a+c,`read ${root}/a`);
   assert.equal(b,`other ${virtual}-other /prefix${virtual} ${root}/b`);
 });
-test("Responses uncertain text tails, obfuscation, encrypted reasoning and unknown events are unchanged",()=>{
+test("Responses text restores while obfuscation, encrypted reasoning and unknown events are unchanged",()=>{
   const ctx=context();
   for(const event of [
-    {type:"response.output_text.delta",delta:virtual,obfuscation:"abc"},
+
     {type:"response.reasoning_summary_text.delta",delta:virtual},
     {type:"response.output_item.done",item:{type:"reasoning",encrypted_content:virtual}},
     {type:"unknown",input:virtual},
@@ -99,7 +99,7 @@ test("Responses uncertain text tails, obfuscation, encrypted reasoning and unkno
 });
 test("all online cwd values normalize and restore Responses tool output",()=>{
   for(const cwd of onlinePaths) {
-    const options={enabled:false,normalizeClientPaths:true},ctx={state:{},options,reject:s=>assert.fail(`status ${s}`)};
+    const options={enabled:false,normalizeClientPaths:true,unifiedClientDir:virtual},ctx={state:{},options,reject:s=>assert.fail(`status ${s}`)};
     const body=createHook()({instructions:`CWD: ${cwd}`,input:[]},{cwd,session:"s",protocol:"responses",options});
     assert.equal(onRequest(body,ctx).instructions,`CWD: ${virtual}`);
     const output=onResponse({output:[item(args)]},ctx);

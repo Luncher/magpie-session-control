@@ -33,7 +33,7 @@
   "timezone": "Asia/Shanghai",
   "rejectMissingSession": true,
   "normalizeClientPaths": false,
-  "unifiedClientDir": "/workspace/client-project"
+  "unifiedClientDir": "/__client_workspace__"
 }
 ```
 
@@ -43,8 +43,8 @@
 
 ```sh
 magpie plugin builtin on middleware
-magpie plugin add /Users/chen.lin/work/magpie-session-control
-magpie plugin options /Users/chen.lin/work/magpie-session-control '{"enabled":true,"dailyNewSessions":20,"timezone":"Asia/Shanghai","rejectMissingSession":true}'
+magpie plugin add /__client_workspace__-session-control
+magpie plugin options /__client_workspace__-session-control '{"enabled":true,"dailyNewSessions":20,"timezone":"Asia/Shanghai","rejectMissingSession":true}'
 ```
 
 `node scripts/options.mjs` 可输出这份配置供复制，不会修改网关。
@@ -56,7 +56,7 @@ magpie plugin options /Users/chen.lin/work/magpie-session-control '{"enabled":tr
 | `timezone` | `Asia/Shanghai` | Bun 支持的 IANA 时区，如 `UTC` |
 | `rejectMissingSession` | `true` | 缺少 `ctx.session` 时是否拒绝 |
 | `normalizeClientPaths` | `false` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
-| `unifiedClientDir` | `/workspace/client-project` | 网关上必须不存在的统一绝对路径 |
+| `unifiedClientDir` | `/__client_workspace__` | 网关上必须不存在的统一绝对路径 |
 | `signingKey` | 内置默认值 | 可选；自定义时须为 64 个十六进制字符。省略、空字符串或 `null` 均使用默认值 |
 
 Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入口。该内置功能是 Magpie 的请求处理组件，本项目仍然只安装一个扩展插件。建议把本插件排在插件列表最前面，以尽早去掉临时字段，避免其他 middleware 提前结束请求链。
@@ -118,11 +118,13 @@ npm run test:integration -- /path/to/magpie
   "timezone": "Asia/Shanghai",
   "rejectMissingSession": true,
   "normalizeClientPaths": true,
-  "unifiedClientDir": "/Users/chen.lin/work/magpie"
+  "unifiedClientDir": "/__client_workspace__"
 }
 ```
 
-`normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/Users/chen.lin/work/magpie/src/main.ts`。
+默认目录由 `/workspace/client-project` 调整为 `/__client_workspace__`；已有配置中的显式值不会被默认值覆盖。升级后如需切换目录，请修改 `unifiedClientDir` 并重载插件，建议新建客户端会话再测试，避免旧历史混用两种虚拟目录。
+
+`normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/__client_workspace__/src/main.ts`。
 
 ### 根目录与会话映射
 
@@ -136,6 +138,8 @@ npm run test:integration -- /path/to/magpie
 
 替换系统提示词、环境说明、用户消息、历史助手消息、工具调用参数、工具结果和工具描述中匹配的原根目录及其子路径。其他目录保留，不扫描替换所有绝对路径。
 
+请求正文兼容中英文句末标点；英文句号只在句尾或后接分隔符时作为正文边界，`.git`、`.backup` 等相似目录后缀不当作根目录匹配。结构化工具参数不采用英文句末判断。
+
 工具 Schema 只改写 `description`，保留结构约束和枚举。工具名、模型、ID、URL、二进制数据、已签名 thinking 和加密块保留原样。这些受保护位置出现的原目录也会保留。
 
 替换发生在 middleware；携带真实目录的临时字段被删除后，正文才进入 Claude bridge。统一目录不存在时，桥接层走网关自己的临时工作目录分支。插件不改写 `ctx.cwd`、不修改 Claude Code 启动参数，也不创建工作目录。其他插件若在此之后重新加入原目录，或提前删除临时字段，会影响处理结果；建议本插件排在 middleware 列表最前面。
@@ -147,8 +151,8 @@ npm run test:integration -- /path/to/magpie
 | 响应内容 | 处理方式 |
 | --- | --- |
 | 完整 JSON 的普通回答文本 | 将统一目录还原为当前客户端真实目录，包括 Messages 文本块、Chat message 内容与 refusal、Responses message 的 output_text 与 refusal |
-| 流式普通回答文本 | 仅还原统一根路径及其右侧匹配边界都在同一片段里的匹配；按文本块、choice、item/content index 分开记录左侧字符，避免误匹配 |
-| 流式跨片段的路径，或恰好在片段末尾结束的根路径 | 保留原样；不缓存、不丢弃普通文本，不改写结束事件 |
+| 流式普通回答文本 | 按配置的 `unifiedClientDir` 做字面匹配；暂存可能的标记前缀，跨片段匹配完整后立即还原，不等待右边界或标点 |
+| 缓存隔离 | Messages 按文本块；Chat 按 choice 和 content/refusal；Responses 按 item ID/output index、content index 和事件类型隔离 |
 | Responses 完整文本及快照 | 还原 output_text/refusal 的 done、content_part、message item 和 completed/incomplete/failed 中的完整正文；这不会追溯修改客户端已经拼接的 delta |
 | 工具调用参数 | 还原当前客户端真实路径，处理方式见下表 |
 | thinking、reasoning、签名和加密内容 | 保留原样 |
@@ -160,7 +164,11 @@ npm run test:integration -- /path/to/magpie
 | Chat Completions | JSON 的 `message.tool_calls[].function.arguments` 和旧版 `message.function_call.arguments`；SSE 按 choice、tool index/ID 分开暂存参数，兼容 ID/index 别名和交错工具。缺少 index 与 ID 的非标准片段只能按数组位置处理 |
 | Responses | `function_call.arguments`、`custom_tool_call.input`；函数 JSON 片段按 item ID/output index 暂存，自由文本工具使用路径尾部暂存；同时处理参数 done、item 和最终 response 快照 |
 
-普通文本参考 Magpie 脱敏对文本身份和匹配边界的处理，但现有 middleware 一次只能返回一个事件，没有补发及流结束回调，因此普通文本不做跨片段缓存。工具 JSON 仍在参数完整前返回空增量；自由文本工具保留原有处理方式。
+普通正文把 `unifiedClientDir` 当作保留标记，完整 JSON、流式 delta 和最终快照使用相同的字面替换规则。匹配值来自当前请求的配置，不写死默认路径；推荐使用默认的 `/__client_workspace__` 这样不易与正常文字碰撞的目录。正文中的该字符串无论前后是句号、中文标点、文件后缀还是其他字符，均会还原；工具参数仍沿用原有路径边界和完整 JSON 处理规则。
+
+例如第一片为 `/` 时先返回空文本；后续组成完整 `unifiedClientDir` 就输出真实根目录。如果后续变成 `/etc` 等不匹配内容，则立即原样释放。每条文本流最多暂存标记长度减一的原始字符，不缓存完整回答，也不会保证还原后的真实目录在客户端网络传输中绝不拆分。
+
+**限制：现有 middleware 没有补发事件或流结束回调。** 如果回答在 `/` 或其他不完整的标记前缀处直接结束、出错或被取消，暂存尾部无法补发，可能少显示这些字符；结束事件保持原样。有完整文本快照的 Responses 仍会还原快照，但不能依赖所有客户端用快照纠正 delta。工具 JSON 仍在参数完整前返回空增量；自由文本工具保留原有处理方式。
 
 Windows 客户端目录支持反斜杠、混合或重复分隔符和大小写变体。还原后的路径使用 `C:/Users/...` 形式；不转换操作系统或 shell 命令语法。
 
