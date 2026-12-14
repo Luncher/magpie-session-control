@@ -1,0 +1,4 @@
+node_modules/
+options.local.json
+*.log
+.DS_Store

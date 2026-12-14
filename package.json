@@ -1,0 +1,25 @@
+{
+  "name": "magpie-session-control",
+  "version": "0.1.1",
+  "description": "Limit daily newly admitted Magpie client sessions",
+  "type": "module",
+  "license": "MIT",
+  "files": ["hooks.mjs", "limit.middleware.mjs", "lib/", "scripts/options.mjs", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:bun": "bun test test/*.test.mjs",
+    "test:integration": "node scripts/integration.mjs",
+    "options": "node scripts/options.mjs"
+  },
+  "magpie": {
+    "hooks": "./hooks.mjs",
+    "middleware": "./limit.middleware.mjs",
+    "options": {
+      "enabled": true,
+      "dailyNewSessions": 20,
+      "timezone": "Asia/Shanghai",
+      "rejectMissingSession": true
+    }
+  },
+  "engines": {"node": ">=20"}
+}
