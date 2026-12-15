@@ -14,15 +14,29 @@
 
 ## 会话身份
 
-直接使用 Magpie request hook 提供的 `ctx.session` 字符串，不重新解析请求头，不从提示词、消息或 `metadata` 猜测，不生成兜底会话 ID。
+直接使用 Magpie request hook 提供的 `ctx.session` 字符串。会话 ID 的提取由 Magpie 负责，插件不重复解析请求头或请求体，也不生成兜底会话 ID。
 
 计数键为 `JSON.stringify([ctx.key?.id ?? "", ctx.agent ?? "", ctx.session])`。同一网关密钥、同一客户端类型、同一会话 ID 视作一个会话；换网关密钥或客户端类型会产生新的计数键。`ctx.key.id` 是 Magpie 识别的密钥编号，不是密钥内容。密钥与客户端类型只是隔离命名空间，不是用户身份鉴定。
 
-**额度是整个插件共享的每日总额度**，不是每个网关密钥各有一份。客户端应持续发送稳定的、Magpie 能识别的会话 ID，例如 `X-Magpie-Session` 或其原生会话头。Magpie 未识别到时 `ctx.session` 为空；即使 body 中出现 `metadata.user_id`，本插件也不会自行补认。
+**额度是整个插件共享的每日总额度**，不是每个网关密钥各有一份。客户端应持续发送稳定的、Magpie 能识别的会话 ID，例如 `X-Magpie-Session` 或其原生会话头。
+
+Magpie 从 v0.1.6237 起也支持在 Messages 请求未提供原生会话头时，从 `metadata.user_id` 中提取 Claude Code 的会话 ID，包括 JSON 字符串中的 `session_id` 和旧版 `user_…_account_…_session_…` 格式。JSON 形式的 `user_id` 是字符串，例如：
+
+```json
+{
+  "metadata": {
+    "user_id": "{\"device_id\":\"device-1\",\"account_uuid\":\"\",\"session_id\":\"session-1\"}"
+  }
+}
+```
+
+识别结果会进入 `ctx.session`，本插件直接使用，无需额外适配。`X-Magpie-Session` 优先于原生会话头，原生会话头优先于上述请求体中的会话 ID。任意普通 `user_id` 字符串或对象形式的 `user_id` 不会仅因包含用户信息就被当作会话 ID。
+
+`rejectMissingSession` 只检查最终的 `ctx.session` 是否为非空字符串：缺失时，`true` 返回 HTTP 400；`false` 放行且不计数。有有效 `ctx.session` 时，正常执行会话复用和每日新增额度检查。
 
 ## 安装与配置
 
-需要支持 `magpie.hooks`、`ctx.session`、`ctx.key` 和 `ctx.reject` 的 Magpie。已通过本机 Magpie 源码提交 `db54f0bc746214ba5fb9be1cdd5a1527d80c4819` 的实际 Bun host 与 moejs middleware 联动验证。
+需要支持 request hooks 和 JS 网关 middleware 的 Magpie。
 
 在 Magpie 的“插件 → 已安装”中展开本插件的选项，直接粘贴并保存：
 
@@ -42,9 +56,10 @@
 命令行安装：
 
 ```sh
+cd /path/to/magpie-session-control
 magpie plugin builtin on middleware
-magpie plugin add /__client_workspace__-session-control
-magpie plugin options /__client_workspace__-session-control '{"enabled":true,"dailyNewSessions":20,"timezone":"Asia/Shanghai","rejectMissingSession":true}'
+magpie plugin add .
+magpie plugin options magpie-session-control '{"enabled":true,"dailyNewSessions":20,"timezone":"Asia/Shanghai","rejectMissingSession":true}'
 ```
 
 `node scripts/options.mjs` 可输出这份配置供复制，不会修改网关。
@@ -88,25 +103,6 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
 
 本插件作用于经过 hooks → middleware 的客户端网关请求，不按最终路由的提供商筛选。Magpie 内部直接发起的请求及绕过该链的特殊通道不在其范围内。它限制显式会话 ID 的新增数；多个真实对话复用同一 ID 时会被看作同一会话。
 
-## 测试
-
-无 npm 运行时依赖，无需 `npm install`：
-
-```sh
-npm test
-npm run test:bun
-npm run test:integration -- /path/to/magpie
-```
-
-集成测试需要 Go、Bun 和本地 Magpie 源码。脚本在临时目录生成独立 Go module，调用 Magpie 实际 `plugin.GatewayBegin` 和 `middleware.Begin`，不会改 Magpie 仓库。Go 测试通过 Magpie 的 `testenv` 隔离 HOME、配置、代理与外部程序，并在结束前停止 Bun host；不会安装到你的实际网关，不会请求 Anthropic。
-
-测试覆盖新增/复用、缺少 ID 开关、额度为零、并发、指定时区跨天、时钟回拨、密钥与客户端命名空间、无效配置、临时字段清理、签名校验、hooks 缺失、宿主重新创建。集成测试验证真实 Bun 与 moejs 之间的协议与并发额度，不包含真实 HTTP 网关或 Claude 账号调用。
-
-## 独立仓库
-
-本目录可直接作为独立 Git 仓库使用。`package.json`、入口、共享逻辑、测试、脚本与文档均在本目录内；集成测试通过路径参数引用本地 Magpie，不在项目内硬编码 Magpie 源码位置。发布 npm 包时 `files` 仅包含运行文件、README 和许可证。
-
-
 ## 客户端项目目录统一
 
 在插件选项中保存以下配置，停用/启用一次以重新加载两个入口：
@@ -122,7 +118,7 @@ npm run test:integration -- /path/to/magpie
 }
 ```
 
-默认目录由 `/workspace/client-project` 调整为 `/__client_workspace__`；已有配置中的显式值不会被默认值覆盖。升级后如需切换目录，请修改 `unifiedClientDir` 并重载插件，建议新建客户端会话再测试，避免旧历史混用两种虚拟目录。
+`unifiedClientDir` 使用配置中指定的值。修改后请重载插件，并新建客户端会话，避免旧历史混用不同的统一目录。
 
 `normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/__client_workspace__/src/main.ts`。
 
@@ -172,8 +168,14 @@ npm run test:integration -- /path/to/magpie
 
 Windows 客户端目录支持反斜杠、混合或重复分隔符和大小写变体。还原后的路径使用 `C:/Users/...` 形式；不转换操作系统或 shell 命令语法。
 
-### 验证
+## 开发与测试
 
-回归样本包含 85 个唯一线上目录，覆盖 macOS/Linux 风格路径、Windows 盘符、中文、空格及相似目录前缀。实际 Bun hook + moejs 集成测试覆盖请求替换、JSON/SSE 工具参数还原、普通回答文本及多个客户端的目录隔离。
+无 npm 运行时依赖，无需 `npm install`。单元测试需要 Node.js 20+ 或 Bun；集成测试还需要 Go、Bun 和本地 Magpie 源码：
 
-具体命令、结果及验证限制见 [TESTING.md](TESTING.md)。插件无需修改 Magpie 核心或客户端连接地址，也不增加监听端口。
+```sh
+npm test
+npm run test:bun
+npm run test:integration -- /path/to/magpie
+```
+
+测试范围、运行环境和验证记录见 [TESTING.md](TESTING.md)。
