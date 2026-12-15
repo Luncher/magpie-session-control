@@ -20,17 +20,7 @@
 
 **额度是整个插件共享的每日总额度**，不是每个网关密钥各有一份。客户端应持续发送稳定的、Magpie 能识别的会话 ID，例如 `X-Magpie-Session` 或其原生会话头。
 
-Magpie 从 v0.1.6237 起也支持在 Messages 请求未提供原生会话头时，从 `metadata.user_id` 中提取 Claude Code 的会话 ID，包括 JSON 字符串中的 `session_id` 和旧版 `user_…_account_…_session_…` 格式。JSON 形式的 `user_id` 是字符串，例如：
-
-```json
-{
-  "metadata": {
-    "user_id": "{\"device_id\":\"device-1\",\"account_uuid\":\"\",\"session_id\":\"session-1\"}"
-  }
-}
-```
-
-识别结果会进入 `ctx.session`，本插件直接使用，无需额外适配。`X-Magpie-Session` 优先于原生会话头，原生会话头优先于上述请求体中的会话 ID。任意普通 `user_id` 字符串或对象形式的 `user_id` 不会仅因包含用户信息就被当作会话 ID。
+Magpie 已识别的会话 ID（包括从请求头或请求体识别的 ID）都会通过 `ctx.session` 提供给插件。
 
 `rejectMissingSession` 只检查最终的 `ctx.session` 是否为非空字符串：缺失时，`true` 返回 HTTP 400；`false` 放行且不计数。有有效 `ctx.session` 时，正常执行会话复用和每日新增额度检查。
 
