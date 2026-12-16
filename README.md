@@ -37,7 +37,9 @@ Magpie 已识别的会话 ID（包括从请求头或请求体识别的 ID）都�
   "timezone": "Asia/Shanghai",
   "rejectMissingSession": true,
   "normalizeClientPaths": false,
-  "unifiedClientDir": "/__client_workspace__"
+  "stripClientTimezone": false,
+  "unifiedClientDir": "/__client_workspace__",
+  "unifiedMemoryDir": "/__client_memory__"
 }
 ```
 
@@ -61,8 +63,23 @@ magpie plugin options magpie-session-control '{"enabled":true,"dailyNewSessions"
 | `timezone` | `Asia/Shanghai` | Bun 支持的 IANA 时区，如 `UTC` |
 | `rejectMissingSession` | `true` | 缺少 `ctx.session` 时是否拒绝 |
 | `normalizeClientPaths` | `false` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
+| `stripClientTimezone` | `false` | 删除客户端环境时区声明和 system-reminder 内的 current_time 块 |
 | `unifiedClientDir` | `/__client_workspace__` | 网关上必须不存在的统一绝对路径 |
+| `unifiedMemoryDir` | `/__client_memory__` | 开启目录统一后，明确声明的客户端记忆目录使用此路径 |
 | `signingKey` | 内置默认值 | 可选；自定义时须为 64 个十六进制字符。省略、空字符串或 `null` 均使用默认值 |
+
+### `stripClientTimezone`
+
+默认 `false`。设为 `true` 后，在请求发往上游前删除：
+
+- `<env>`、`<environment_context>`、`<codex_apps_client_time_context>` 内独立的 `Timezone: …` 行及 `<timezone>…</timezone>` 标签，不限时区值；同时删除这些环境块内完整的 `<current_date>…</current_date>` 标签及日期内容。
+- `<system-reminder …>` 内完整的 `<current_time>…</current_time>` 块，包括其中的日期、时间和 `GMT+8` 等偏移。
+- 系统指令及 system/developer 消息中独立的 `Today's date is YYYY-MM-DD.` 声明行；user 消息仅删除完整 `system-reminder` 内的 `# currentDate` 标题及紧随其后的同类日期行，保留其他提醒内容。
+- 行首的 `时区：Asia/Shanghai` 声明，兼容中英文冒号、反引号、缩进和列表符号；同一行后续说明保留。此项也处理环境块外的任务说明，其他时区的中文声明不删除。
+
+支持 Messages、Chat Completions、Responses 的系统指令及 system/developer/user 消息文本。工具参数、工具结果、助手历史、签名、加密内容及其他普通时区提及保留；响应不改。与目录替换、会话限额及额度的 `timezone` 独立，不修改服务器时区。
+
+标签须在同一文本块内完整闭合；完整引用的同名环境块也会处理。删除后整条文本只剩空白时使用 `[timezone omitted]`，避免空文本块。
 
 Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入口。该内置功能是 Magpie 的请求处理组件，本项目仍然只安装一个扩展插件。建议把本插件排在插件列表最前面，以尽早去掉临时字段，避免其他 middleware 提前结束请求链。
 
@@ -77,7 +94,7 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
 
 当前 hooks 能读会话身份但不能拒绝，middleware 能拒绝但拿不到 `ctx.session`，且 middleware 的运行时池不能承担一致的全局计数。`package.json` 同时声明两个入口，两者共用这一份插件 options。
 
-临时字段名为 `__magpie_session_control_v1`。hooks 总会覆盖客户端带来的同名字段；middleware 通过 HMAC-SHA256 校验结果，并在放行前删除字段。关闭目录替换时，模型、系统提示词、消息、工具与工具选择均保持原样；启用后的修改范围见下文。
+临时字段名为 `__magpie_session_control_v1`。hooks 总会覆盖客户端带来的同名字段；middleware 通过 HMAC-SHA256 校验结果，并在放行前删除字段。目录替换与环境时区删除都关闭时，模型、系统提示词、消息、工具与工具选择均保持原样；开启后的修改范围见下文。
 
 内置默认值随源代码公开，用于两个入口的一致性校验，不提供秘密密钥的防伪保证。正常执行的 hooks 仍会覆盖客户端同名字段；但 hooks 失效时，知晓默认值的客户端可以伪造结果。如需保留防伪能力，可选填自己的随机密钥：`node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'`。已有自定义密钥继续有效。
 
@@ -104,13 +121,29 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
   "timezone": "Asia/Shanghai",
   "rejectMissingSession": true,
   "normalizeClientPaths": true,
-  "unifiedClientDir": "/__client_workspace__"
+  "unifiedClientDir": "/__client_workspace__",
+  "unifiedMemoryDir": "/__client_memory__"
 }
 ```
 
 `unifiedClientDir` 使用配置中指定的值。修改后请重载插件，并新建客户端会话，避免旧历史混用不同的统一目录。
 
 `normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/__client_workspace__/src/main.ts`。
+
+### 客户端记忆目录
+
+开启 `normalizeClientPaths` 后，同时统一明确声明的文件记忆目录。例如：
+
+```text
+You have a persistent file-based memory at `/Users/alice/.claude/projects/-Users-alice-demo/memory/`.
+→ You have a persistent file-based memory at `/__client_memory__/`.
+```
+
+真实目录从客户端系统指令或 system/developer/user 消息中的上述英文声明提取，不根据 `ctx.cwd` 推算。没有声明或历史映射时跳过；多个不同记忆目录声明、同一会话改用其他记忆目录返回 409，需新建会话。
+
+记忆目录与项目目录分别按会话保存映射，后续省略声明或 cwd 仍可复用；缺少会话 ID 且允许放行时只用于当次请求。请求中的记忆路径及其子路径采用与项目目录相同的替换范围，响应正文、工具参数和流式片段按对应映射还原。客户端仍在自己的记忆目录读写，网关不创建它，也不修改 Claude Code 的自动记忆设置。
+
+`unifiedMemoryDir` 默认 `/__client_memory__`，可自定义。必须为网关上不存在的绝对 POSIX 路径；识别到记忆映射后发现该路径已存在则返回 503。两个统一目录字符串不能相同或相互包含，避免还原歧义。Windows 记忆路径还原为正斜杠形式。现有流式正文末尾不完整标记无法补发的限制也适用于记忆路径。
 
 ### 根目录与会话映射
 

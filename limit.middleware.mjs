@@ -1,6 +1,7 @@
 import {configuration, MARKER, MAX_AGE_MS} from "./lib/config.mjs";
 import {hmacHex, equalSignature} from "./lib/signature.mjs";
 import {translateValue, restoreResponse, restoreEvent} from "./lib/paths.mjs";
+import {stripClientTimezone} from "./lib/timezone.mjs";
 
 export function onRequest(body, ctx) {
   const marker = body[MARKER];
@@ -11,6 +12,7 @@ export function onRequest(body, ctx) {
     ctx.reject(503, "session_control: invalid plugin options; check dailyNewSessions, enabled, rejectMissingSession and any custom signingKey");
     return body;
   }
+  if (config.stripClientTimezone) body=stripClientTimezone(body);
   ctx.state.pathMapping=null;
   if (!config.enabled && !config.normalizeClientPaths) return body;
   let proof;
@@ -24,7 +26,7 @@ export function onRequest(body, ctx) {
     if (proof.v !== 1 || !Number.isSafeInteger(proof.issuedAt) || age < -5000 || age > MAX_AGE_MS ||
         proof.limit !== config.dailyNewSessions || proof.timezone !== config.timezone ||
         !Number.isSafeInteger(proof.used) || proof.used < 0 || typeof proof.day !== "string" ||
-        proof.normalizeClientPaths!==config.normalizeClientPaths || proof.unifiedClientDir!==config.unifiedClientDir) {
+        proof.normalizeClientPaths!==config.normalizeClientPaths || proof.unifiedClientDir!==config.unifiedClientDir || proof.unifiedMemoryDir!==config.unifiedMemoryDir) {
       throw new Error("stale proof");
     }
   } catch {
@@ -36,6 +38,9 @@ export function onRequest(body, ctx) {
       unsupported_protocol:[400,"path normalization supports Messages, Chat Completions and Responses only"],
       virtual_directory_exists:[503,"unifiedClientDir exists on the gateway; choose a nonexistent directory"],
       virtual_directory_unchecked:[503,"cannot verify that unifiedClientDir is nonexistent"],
+      virtual_memory_exists:[503,"unifiedMemoryDir exists on the gateway; choose a nonexistent directory"],
+      session_memory_changed:[409,"session memory directory changed or is ambiguous; use a new session ID"],
+      ambiguous_path_mapping:[409,"client and virtual path mappings are ambiguous"],
       session_directory_changed:[409,"session working directory moved outside its original root; use a new session ID"],
     };
     const error=errors[proof.pathError] ?? [503,"invalid path normalization result"];

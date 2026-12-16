@@ -582,3 +582,304 @@ func TestNarrativeRestoration(t *testing.T) {
 		}
 	}
 }
+
+// Exercise actual moejs request editing, both alone and with Bun admission /
+// cwd normalization. These snippets use the three observed client formats.
+func TestEnvironmentTimezoneStripping(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	options := map[string]any{"enabled": false, "stripClientTimezone": true}
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	clock := "<current_time>\nFriday, December 11, 2026 at 17:26:11 GMT+8\n</current_time>"
+	dateLine := "Today's date is 2026-12-08.\n"
+	dateSection := "# currentDate\n" + dateLine
+	reminder := "<system-reminder data-role=\"additional-data\">\n" + clock + "\n" + dateSection + "Other context stays.\n</system-reminder>"
+	env := dateLine + "<env>\nTimezone: Asia/Shanghai\nToday's date: 2026-12-16\n</env>" + reminder
+	cleaned := "<env>\nToday's date: 2026-12-16\n</env>" + strings.ReplaceAll(strings.ReplaceAll(reminder, clock, ""), dateSection, "")
+	for _, combined := range []bool{false, true} {
+		options["enabled"] = combined
+		options["normalizeClientPaths"] = combined
+		options["unifiedClientDir"] = filepath.Join(t.TempDir(), "virtual")
+		if err := plugin.SetOptions(source, options); err != nil {
+			t.Fatal(err)
+		}
+		middleware.Reload()
+		for _, protocol := range []string{"anthropic", "chat", "responses"} {
+			t.Run(fmt.Sprintf("%s/combined=%t", protocol, combined), func(t *testing.T) {
+				raw := map[string]any{}
+				switch protocol {
+				case "anthropic":
+					raw["system"] = []any{map[string]string{"type": "text", "text": env}}
+				case "chat":
+					raw["messages"] = []any{map[string]string{"role": "system", "content": env}}
+				case "responses":
+					raw["instructions"] = env
+				}
+				context := "<environment_context>\n<cwd>/client/root</cwd>\n<timezone>America/New_York</timezone>\n<current_date>2026-12-16</current_date>\n</environment_context>\n" +
+					"<codex_apps_client_time_context><timezone>Asia/Shanghai</timezone></codex_apps_client_time_context>\n任务时区：Asia/Shanghai\nGMT+8 +08:00\n- 时区：`Asia/Shanghai`\n时区：Asia/Shanghai。已读取说明。" + reminder
+				user := map[string]any{"role": "user", "content": []any{map[string]string{"type": "text", "text": context}}}
+				if protocol == "responses" {
+					user["type"] = "message"
+					user["content"] = []any{map[string]string{"type": "input_text", "text": context}}
+					raw["input"] = []any{user, map[string]string{"type": "function_call_output", "call_id": "call", "output": env}}
+				} else {
+					messages, _ := raw["messages"].([]any)
+					raw["messages"] = append(messages, user, map[string]any{"role": "assistant", "content": []any{map[string]string{"type": "text", "text": env}}})
+				}
+				body, _ := json.Marshal(raw)
+				input := body
+				if combined {
+					h := plugin.GatewayBegin(t.Context(), body, plugin.GatewayContext{Protocol: protocol, Session: "tz-" + protocol, Cwd: "/client/root"})
+					if h == nil {
+						t.Fatal("Bun hook absent")
+					}
+					defer h.Close()
+					input = h.Body
+				}
+				r := middleware.Begin(middleware.Info{Protocol: protocol})
+				if r == nil {
+					t.Fatal("middleware absent")
+				}
+				defer r.End()
+				out, reject := r.Request(input)
+				if reject != nil {
+					t.Fatalf("reject: %+v", reject)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(out, &got); err != nil {
+					t.Fatal(err)
+				}
+				var system string
+				var content []any
+				switch protocol {
+				case "anthropic":
+					system = got["system"].([]any)[0].(map[string]any)["text"].(string)
+					content = got["messages"].([]any)
+				case "chat":
+					content = got["messages"].([]any)
+					system = content[0].(map[string]any)["content"].(string)
+					content = content[1:]
+				case "responses":
+					system = got["instructions"].(string)
+					content = got["input"].([]any)
+				}
+				if system != cleaned {
+					t.Fatalf("system: %q", system)
+				}
+				text := content[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+				want := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(context, "<timezone>America/New_York</timezone>\n", ""), "<timezone>Asia/Shanghai</timezone>", ""), clock, "")
+				want = strings.ReplaceAll(want, dateSection, "")
+				want = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(want, "- 时区：`Asia/Shanghai`\n", ""), "时区：Asia/Shanghai。", ""), "<current_date>2026-12-16</current_date>\n", "")
+				if combined {
+					want = strings.ReplaceAll(want, "/client/root", options["unifiedClientDir"].(string))
+				}
+				if text != want {
+					t.Fatalf("message: %q want %q", text, want)
+				}
+				preserved := content[1].(map[string]any)
+				if protocol == "responses" {
+					if preserved["output"] != env {
+						t.Fatal("tool result changed")
+					}
+				} else if preserved["content"].([]any)[0].(map[string]any)["text"] != env {
+					t.Fatal("assistant changed")
+				}
+				rec := httptest.NewRecorder()
+				w, done := r.Wrap(rec)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"content":[{"type":"text","text":%q}]}`, env)
+				done()
+				var reply map[string]any
+				json.Unmarshal(rec.Body.Bytes(), &reply)
+				if reply["content"].([]any)[0].(map[string]any)["text"] != env {
+					t.Fatal("response changed")
+				}
+			})
+		}
+	}
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("middleware failed: %+v", state)
+		}
+	}
+}
+
+func TestMemoryDirectoryMapping(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	base := t.TempDir()
+	workspace, memory := filepath.Join(base, "workspace"), filepath.Join(base, "memory")
+	options := map[string]any{"enabled": false, "normalizeClientPaths": true, "unifiedClientDir": workspace, "unifiedMemoryDir": memory}
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	var wg sync.WaitGroup
+	for _, protocol := range []string{"anthropic", "chat", "responses"} {
+		for _, client := range []string{"alice", "bob"} {
+			wg.Go(func() {
+				root, mem := "/clients/"+client+"/project", "/clients/"+client+"/.claude/custom/memory"
+				declaration := "You have a persistent file-based memory at `" + mem + "/`."
+				text := "CWD: " + root + "\n# Memory\n" + declaration
+				raw := map[string]any{"messages": []any{}, "input": []any{}}
+				switch protocol {
+				case "anthropic":
+					raw["system"] = []any{map[string]string{"type": "text", "text": text}}
+				case "chat":
+					raw["messages"] = []any{map[string]string{"role": "system", "content": text}}
+				case "responses":
+					raw["instructions"] = text
+				}
+				if protocol == "anthropic" && client == "alice" {
+					raw["messages"] = []any{map[string]string{"role": "user", "content": strings.Repeat(root+"/src "+mem+"/MEMORY.md ", 4000)}}
+				}
+				body, _ := json.Marshal(raw)
+				session := protocol + client
+				for turn := range 2 {
+					if turn == 1 {
+						body = []byte(`{"messages":[{"role":"user","content":"read ` + mem + `/MEMORY.md"}],"input":[]}`)
+					}
+					cwd := root
+					if turn == 1 {
+						cwd = ""
+					}
+					h := plugin.GatewayBegin(t.Context(), body, plugin.GatewayContext{Protocol: protocol, Session: session, Cwd: cwd})
+					if h == nil {
+						t.Error("hook absent")
+						return
+					}
+					func() {
+						defer h.Close()
+						r := middleware.Begin(middleware.Info{Protocol: protocol})
+						if r == nil {
+							t.Error("middleware absent")
+							return
+						}
+						defer r.End()
+						out, reject := r.Request(h.Body)
+						if reject != nil {
+							t.Errorf("rejected %+v", reject)
+							return
+						}
+						if strings.Contains(string(out), mem) || !strings.Contains(string(out), memory) {
+							t.Errorf("memory request not normalized: %s", out)
+							return
+						}
+						args, _ := json.Marshal(map[string]string{"path": memory + "/MEMORY.md", "project": workspace + "/a"})
+						reply := map[string]any{}
+						switch protocol {
+						case "anthropic":
+							reply["content"] = []any{map[string]any{"type": "tool_use", "input": map[string]string{"path": memory + "/MEMORY.md", "project": workspace + "/a"}}}
+						case "chat":
+							reply["choices"] = []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]string{"arguments": string(args)}}}}}}
+						case "responses":
+							reply["output"] = []any{map[string]string{"type": "function_call", "arguments": string(args)}}
+						}
+						rec := httptest.NewRecorder()
+						w, done := r.Wrap(rec)
+						w.Header().Set("Content-Type", "application/json")
+						json.NewEncoder(w).Encode(reply)
+						done()
+						if !strings.Contains(rec.Body.String(), mem+"/MEMORY.md") || !strings.Contains(rec.Body.String(), root+"/a") {
+							t.Errorf("JSON restoration: %s", rec.Body.String())
+						}
+						rec = httptest.NewRecorder()
+						w, done = r.Wrap(rec)
+						w.Header().Set("Content-Type", "text/event-stream")
+						emit := func(e any) { b, _ := json.Marshal(e); fmt.Fprintf(w, "data: %s\n\n", b) }
+						if protocol == "anthropic" {
+							emit(map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "tool_use", "input": map[string]any{}}})
+						}
+						for _, char := range string(args) {
+							switch protocol {
+							case "anthropic":
+								emit(map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]string{"type": "input_json_delta", "partial_json": string(char)}})
+							case "chat":
+								emit(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]string{"arguments": string(char)}}}}}}})
+							case "responses":
+								emit(map[string]any{"type": "response.function_call_arguments.delta", "item_id": "call", "delta": string(char)})
+							}
+						}
+						for _, char := range workspace + "/a " + memory + "/MEMORY.md" {
+							switch protocol {
+							case "anthropic":
+								emit(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "text_delta", "text": string(char)}})
+							case "chat":
+								emit(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": string(char)}}}})
+							case "responses":
+								emit(map[string]any{"type": "response.output_text.delta", "item_id": "message", "delta": string(char)})
+							}
+						}
+						done()
+						var tool, plain strings.Builder
+						for _, line := range strings.Split(rec.Body.String(), "\n") {
+							if !strings.HasPrefix(line, "data: {") {
+								continue
+							}
+							var e map[string]any
+							if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &e); err != nil {
+								t.Error(err)
+								return
+							}
+							switch protocol {
+							case "anthropic":
+								if delta, ok := e["delta"].(map[string]any); ok {
+									if v, ok := delta["partial_json"].(string); ok {
+										tool.WriteString(v)
+									}
+									if v, ok := delta["text"].(string); ok {
+										plain.WriteString(v)
+									}
+								}
+							case "chat":
+								for _, c := range e["choices"].([]any) {
+									delta := c.(map[string]any)["delta"].(map[string]any)
+									if v, ok := delta["content"].(string); ok {
+										plain.WriteString(v)
+									}
+									if calls, ok := delta["tool_calls"].([]any); ok {
+										tool.WriteString(calls[0].(map[string]any)["function"].(map[string]any)["arguments"].(string))
+									}
+								}
+							case "responses":
+								if e["type"] == "response.output_text.delta" {
+									plain.WriteString(e["delta"].(string))
+								} else {
+									tool.WriteString(e["delta"].(string))
+								}
+							}
+						}
+						var got map[string]string
+						if err := json.Unmarshal([]byte(tool.String()), &got); err != nil {
+							t.Error(err)
+							return
+						}
+						if got["path"] != mem+"/MEMORY.md" || got["project"] != root+"/a" {
+							t.Errorf("tool map mixed: %+v", got)
+						}
+						if plain.String() != root+"/a "+mem+"/MEMORY.md" {
+							t.Errorf("text map mixed: %q", plain.String())
+						}
+					}()
+				}
+			})
+		}
+	}
+	wg.Wait()
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("middleware failure: %+v", state)
+		}
+	}
+}

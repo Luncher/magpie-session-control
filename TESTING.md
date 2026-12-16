@@ -95,3 +95,62 @@ Magpie 实际 Bun + moejs 集成测试新增两份并发的不同目录请求，
 - 请求侧补齐中文标点、正文英文句末判断；结构化工具参数保持原有文件名后缀约束。
 - 缓存只保留可能的标记前缀，正文还原使用字面匹配，工具仍用既有边界规则。结束/取消/错误时无法补发未完成前缀（包括末尾孤立 `/`），此限制有测试及 README 说明。
 - 只修改独立插件，未修改 Magpie 核心、连接地址或新增端口；未调用真实 Claude Code / Anthropic。集成使用上述 Magpie 源码提交，不等同于真实在线上游验证。
+
+
+## 删除客户端环境时区
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 新增 `stripClientTimezone`，默认关闭；只在请求侧处理 `<env>`、`<environment_context>`、`<codex_apps_client_time_context>` 完整环境块中的独立 Timezone 行和 timezone 标签。
+- Node / Bun 各 160 项通过。新增 7 项测试覆盖三协议、线上环境文本形式、多块/嵌套、CRLF/空白、独立开关、日期及偏移保留、正文/助手历史/工具/签名/加密保护、不完整标签与跨文本块跳过、目录归一化组合、响应不变。换回旧配置及 middleware 后专项测试失败，确认覆盖新增行为。
+- 实际 Bun + moejs 全量集成通过，新增 6 个场景（三协议 × 单独开启/与会话限额及目录替换组合开启），middleware 无运行失败。原有会话额度、大请求、线上路径和 JSON/SSE 响应测试通过。
+- 仅修改独立插件；未修改网关配置、Magpie 核心或客户端连接地址。未调用真实 Claude Code / Anthropic。完整环境块的识别依据是文本标签，无法鉴定标签是否由客户端自动生成，README 已说明完整引用块也会被处理。
+
+
+## 删除客户端 current_time 提示
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 沿用 `stripClientTimezone`，删除完整 system-reminder 内的完整 current_time 标签块，不保留失去时区说明的时间。外部日期、时间及 GMT+8 保留。
+- Node / Bun 各 165 项通过。新增 5 项覆盖实际 additional-data 提醒、三协议字段、多次/嵌套提醒、大小写/空白/CRLF、任意时间值、开关关闭、未闭合/跨文本块保留，以及工具/助手历史/签名保护。换回旧 timezone.mjs 后专项回归失败。
+- 实际 Bun + moejs 全量集成通过；三协议 × 独立功能/组合限额及目录替换均验证完整时间块删除和响应原样保留，middleware 无运行失败。
+- 未修改本机配置和 Magpie 核心，未请求真实 Claude Code / Anthropic。
+
+
+## 中文上海时区声明
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 沿用 `stripClientTimezone`，补充系统指令和 system/developer/user 消息文本中行首 `时区：Asia/Shanghai` 声明的删除，兼容反引号、英文冒号、缩进和列表符号；同一行声明后的说明文字保留。声明以外的普通时区提及、助手历史、工具、签名和加密块不改。
+- 删除后整条文本仅剩空白时改为 `[timezone omitted]`，避免空文本块。任务说明中的同类中文声明也在范围内，README 已明确说明。
+- Node / Bun 各 167 项通过。新增两项涵盖线上两种写法、反引号/列表/CRLF、后续正文、相似字符串隔离、独立开关及工具保护；旧实现下新增用例失败。
+- 实际 Bun + moejs 全量集成通过，三协议单独处理和组合额度/目录处理均覆盖中文声明，middleware 无运行失败。未修改本机配置或 Magpie 核心，未请求真实 Claude Code / Anthropic。
+
+
+## 删除环境 current_date
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- `stripClientTimezone` 继续扩展：删除三种已支持环境块内完整的 current_date 标签和日期内容；其余正文日期、工具内容、助手历史和签名块保留。
+- Node / Bun 各 169 项通过。新增两项覆盖三环境块、三协议、内联/独立行/CRLF/大小写/多行、开关关闭、未闭合/跨块跳过及保护范围；旧实现下专项回归失败。
+- 实际 Bun + moejs 全量集成通过，三协议独立与组合限额/目录替换均覆盖环境日期删除，middleware 无运行失败。未改本机配置及 Magpie 核心，未调用真实上游。
+
+
+## 英文当前日期声明
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 沿用 `stripClientTimezone`，删除系统指令和 system/developer 消息中的独立 `Today's date is YYYY-MM-DD.` 行；完整 system-reminder 内的 `# currentDate` 与相邻日期行作为一组删除，其他提醒内容保留。普通 user 正文不适用系统日期规则。
+- Node / Bun 各 172 项通过。新增三项测试覆盖系统/消息角色区分、三协议、CRLF/空白/大小写/重复日期、整条日期文本非空占位、开关关闭、示例/普通日期规则/工具/签名/助手内容保留及不完整/跨块提醒跳过。换回旧实现后专项回归失败。
+- 实际 Bun + moejs 全量集成通过，三协议独立与组合限额/目录替换均覆盖英文日期及提醒标题删除，middleware 无运行失败。未改本机配置或 Magpie 核心，未调用真实 Claude Code / Anthropic。
+
+
+## 客户端记忆目录映射
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 新增 `unifiedMemoryDir`，默认 `/__client_memory__`，由 `normalizeClientPaths` 控制。从明确的 persistent file-based memory 英文声明提取根路径，按会话与项目根分别保存；无 cwd 时也可单独工作，省略声明后复用历史映射。
+- Node / Bun 各 190 项通过，新增 18 项覆盖声明提取、目录缺失/变化/冲突、独立配置、Windows/空格/中文及 HTML 实体、实际根目录嵌套、虚拟目录冲突、会话/密钥/并发隔离、三协议 JSON 与 SSE 每个切分位置、逐字符正文/工具参数、Responses 自由文本工具及最终快照。旧实现下专项测试失败。
+- 实际 Bun + moejs 全量集成通过。新增三协议 × 两客户端并发 × 两轮请求，验证独立记忆映射、缺省声明/cwd 的复用、JSON/SSE 正文与工具参数还原；包含多次匹配的大请求，middleware 无运行失败。原有额度、时区删除、线上目录回归通过。
+- 请求多路径替换对原文本匹配，嵌套根优先较长路径，避免生成后的虚拟路径再被其他映射替换。响应正文按独立虚拟标记还原，流式缓存只留可能的前缀；原有 EOF 未完成前缀无法补发限制保留。
+- 未修改 Magpie 核心、本机配置或客户端地址，未调用真实 Claude Code / Anthropic。
