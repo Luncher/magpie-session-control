@@ -603,6 +603,9 @@ func TestEnvironmentTimezoneStripping(t *testing.T) {
 	reminder := "<system-reminder data-role=\"additional-data\">\n" + clock + "\n" + dateSection + "Other context stays.\n</system-reminder>"
 	env := dateLine + "<env>\nTimezone: Asia/Shanghai\nToday's date: 2026-12-16\n</env>" + reminder
 	cleaned := "<env>\nToday's date: 2026-12-16\n</env>" + strings.ReplaceAll(strings.ReplaceAll(reminder, clock, ""), dateSection, "")
+	environmentReminder := "<system-reminder>\n# Environment\n - Platform: win32\n - Shell: PowerShell\n" + dateLine + "KEEP-ENV-RULE\n</system-reminder>"
+	env += environmentReminder
+	cleaned += strings.ReplaceAll(environmentReminder, dateLine, "")
 	for _, combined := range []bool{false, true} {
 		options["enabled"] = combined
 		options["normalizeClientPaths"] = combined
@@ -623,7 +626,7 @@ func TestEnvironmentTimezoneStripping(t *testing.T) {
 					raw["instructions"] = env
 				}
 				context := "<environment_context>\n<cwd>/client/root</cwd>\n<timezone>America/New_York</timezone>\n<current_date>2026-12-16</current_date>\n</environment_context>\n" +
-					"<codex_apps_client_time_context><timezone>Asia/Shanghai</timezone></codex_apps_client_time_context>\n任务时区：Asia/Shanghai\nGMT+8 +08:00\n- 时区：`Asia/Shanghai`\n时区：Asia/Shanghai。已读取说明。" + reminder
+					"<codex_apps_client_time_context><timezone>Asia/Shanghai</timezone></codex_apps_client_time_context>\n任务时区：Asia/Shanghai\nGMT+8 +08:00\n- 时区：`Asia/Shanghai`\n时区：Asia/Shanghai。已读取说明。" + reminder + environmentReminder
 				user := map[string]any{"role": "user", "content": []any{map[string]string{"type": "text", "text": context}}}
 				if protocol == "responses" {
 					user["type"] = "message"
@@ -675,7 +678,7 @@ func TestEnvironmentTimezoneStripping(t *testing.T) {
 				}
 				text := content[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 				want := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(context, "<timezone>America/New_York</timezone>\n", ""), "<timezone>Asia/Shanghai</timezone>", ""), clock, "")
-				want = strings.ReplaceAll(want, dateSection, "")
+				want = strings.ReplaceAll(strings.ReplaceAll(want, dateSection, ""), dateLine, "")
 				want = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(want, "- 时区：`Asia/Shanghai`\n", ""), "时区：Asia/Shanghai。", ""), "<current_date>2026-12-16</current_date>\n", "")
 				if combined {
 					want = strings.ReplaceAll(want, "/client/root", options["unifiedClientDir"].(string))
@@ -942,4 +945,111 @@ func TestDefaultNormalizationOptions(t *testing.T) {
 			t.Errorf("middleware failed: %+v", state)
 		}
 	}
+}
+
+func TestVpsEnvironmentDetails(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	data, err := os.ReadFile(filepath.Join(source, "test", "environment-vps-fixtures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		Samples []struct {
+			Batch    string `json:"batch"`
+			Text     string `json:"text"`
+			Expected string `json:"expected"`
+		} `json:"samples"`
+	}
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixtures.Samples) != 8 {
+		t.Fatalf("fixtures %d", len(fixtures.Samples))
+	}
+	options := map[string]any{"enabled": false, "normalizeClientPaths": false, "stripClientTimezone": false, "stripClientEnvironmentDetails": true}
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	cases := 0
+	for _, enabled := range []bool{true, false} {
+		options["stripClientEnvironmentDetails"] = enabled
+		if err := plugin.SetOptions(source, options); err != nil {
+			t.Fatal(err)
+		}
+		middleware.Reload()
+		for _, protocol := range []string{"anthropic", "chat", "responses"} {
+			for _, sample := range fixtures.Samples {
+				body := map[string]any{}
+				switch protocol {
+				case "anthropic":
+					body["system"] = []any{map[string]string{"type": "text", "text": sample.Text}}
+					body["messages"] = []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "text", "text": sample.Text}, map[string]string{"type": "tool_result", "tool_use_id": "call", "content": sample.Text}}}}
+				case "chat":
+					body["messages"] = []any{map[string]string{"role": "system", "content": sample.Text}, map[string]string{"role": "user", "content": sample.Text}, map[string]string{"role": "tool", "tool_call_id": "call", "content": sample.Text}}
+				case "responses":
+					body["instructions"] = sample.Text
+					body["input"] = []any{map[string]any{"type": "message", "role": "user", "content": []any{map[string]string{"type": "input_text", "text": sample.Text}}}, map[string]string{"type": "function_call_output", "call_id": "call", "output": sample.Text}}
+				}
+				bytes, _ := json.Marshal(body)
+				h := plugin.GatewayBegin(t.Context(), bytes, plugin.GatewayContext{Protocol: protocol, Session: "vps-fixture"})
+				if h == nil {
+					t.Fatal("hook absent")
+				}
+				func() {
+					defer h.Close()
+					r := middleware.Begin(middleware.Info{Protocol: protocol})
+					if r == nil {
+						t.Fatal("middleware absent")
+					}
+					defer r.End()
+					out, reject := r.Request(h.Body)
+					if reject != nil {
+						t.Fatalf("reject %+v", reject)
+					}
+					var got map[string]any
+					if err := json.Unmarshal(out, &got); err != nil {
+						t.Fatal(err)
+					}
+					var system, user, tool string
+					switch protocol {
+					case "anthropic":
+						system = got["system"].([]any)[0].(map[string]any)["text"].(string)
+						c := got["messages"].([]any)[0].(map[string]any)["content"].([]any)
+						user = c[0].(map[string]any)["text"].(string)
+						tool = c[1].(map[string]any)["content"].(string)
+					case "chat":
+						m := got["messages"].([]any)
+						system = m[0].(map[string]any)["content"].(string)
+						user = m[1].(map[string]any)["content"].(string)
+						tool = m[2].(map[string]any)["content"].(string)
+					case "responses":
+						system = got["instructions"].(string)
+						m := got["input"].([]any)
+						user = m[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+						tool = m[1].(map[string]any)["output"].(string)
+					}
+					want := sample.Text
+					if enabled {
+						want = sample.Expected
+					}
+					if system != want || user != want || tool != sample.Text {
+						t.Fatalf("%s %s enabled=%t: environment or tool text mismatch", sample.Batch, protocol, enabled)
+					}
+				}()
+				cases++
+			}
+		}
+	}
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("middleware failed: %+v", state)
+		}
+	}
+	t.Logf("VPS environment fixtures: %d cases", cases)
 }

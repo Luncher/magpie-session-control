@@ -163,3 +163,23 @@ Magpie 实际 Bun + moejs 集成测试新增两份并发的不同目录请求，
 - `normalizeClientPaths`、`stripClientTimezone` 的运行时默认值、package 编辑器示例、options 脚本及 README 同步为 true；显式 false 保留且两项可分别关闭。
 - Node / Bun 各 192 项通过。新增默认配置用例覆盖省略选项、两个独立关闭组合、package 示例与 options 脚本一致性。
 - 实际 Bun + moejs 全量集成通过，新增无选项默认开启及显式关闭用例，middleware 无运行失败。未修改本机 Magpie 配置。
+
+
+## 精确 OS 版本与环境用户名清理
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- 新增 `stripClientEnvironmentDetails`，默认 true；只删除已识别环境块或 Environment/Environment update 段内的 OS Version、User name 声明行。Platform、Shell、Git user、工作目录、工具内容、助手历史及签名块保留，响应不改。
+- 从 acls431/2026-12-14/114650、amcsea1/2026-12-14/114045、amc-newj1/2026-12-11/151200 三批归档提取 8 段连续环境片段，保存在 test/environment-vps-fixtures.json。保留批次、归档 ID、JSON 路径；个人用户名统一替为 fixture-user，未复制请求头、凭据和完整对话。
+- Node / Bun 各 206 项通过。覆盖样本原文与期望结果逐字对比、三协议位置、开关关闭、独立配置、Windows/Linux/macOS、CRLF/空白/内联闭标签、普通正文和工具内容保护，与目录/时间清理组合。旧配置及 middleware 下新用例失败。
+- 实际 Bun + moejs 全量集成通过；新增 8 样本 × 3 协议 × 开关开启/关闭，共 48 场景，验证系统及用户文本清理、工具结果保持原样，middleware 无运行失败。未修改本机配置或 Magpie 核心，未调用真实 Claude Code / Anthropic。
+
+
+## 用户消息的 Environment 日期提醒
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- `stripClientTimezone` 补删完整 system-reminder 中以 `# Environment` 或 `# Environment update` 开头的环境说明内独立英文日期行，保留标题、Platform、Shell、工作目录和其他规则。普通 user 日期、无环境开头的提醒、工具和签名内容不处理。
+- Node / Bun 各 209 项通过。新增三项涵盖三协议、CRLF、多条日期、日期紧邻结束标签、开关关闭、不完整/跨文本块提醒跳过及保护范围。换回旧实现后两项专项回归失败。
+- 插件全量 Bun + moejs 集成在更新后的 Magpie `6e7acb5ee271f5d041bed06b6a4816221bd6d563` 通过，包括新增环境日期删除；未调用真实 Claude Code / Anthropic，未修改本机配置。
+- 最新 gateway 原函数验证使用临时 Go overlay，核心文件不改：12 组改写前后输入（含 8 段 VPS 环境样本）验证默认提示词识别、callerContext/movedParts、lean/append 分支和合并结果；4 个假 TUI 进程检查实际 system-prompt-file / append-system-prompt-file，及原有合并相关回归均通过。新增用户环境提醒中的日期已不再进入合并结果，其他指令保留。

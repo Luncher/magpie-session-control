@@ -202,3 +202,27 @@ test('English date rules do not consume examples, generic date rules, unrelated 
  const split=[{type:'text',text:'<system-reminder>\n# currentDate\n'},{type:'text',text:"Today's date is 2026-12-08.\n</system-reminder>"}];
  assert.deepEqual(apply({messages:[{role:'user',content:split}]}).out.messages[0].content,split);
 });
+
+test('user Environment reminders strip standalone dates without currentDate and preserve merge markers',()=>{
+ for(const heading of ['# Environment','# Environment update'])for(const closing of ['\n</system-reminder>','</system-reminder>']) {
+  const date="Today's date is 2026-12-10.";
+  const text=`<system-reminder>\n${heading}\nYou have been invoked in the following environment:\n - Platform: win32\n - Shell: PowerShell\n - Primary working directory: /project\n\n${date}${closing}`;
+  const wanted=text.replace(date+(closing.startsWith('\n')?'\n':''),'');
+  const body={messages:[{role:'user',content:[{type:'text',text}]}]};
+  assert.equal(apply(body).out.messages[0].content[0].text,wanted);
+  assert.deepEqual(apply(body,{stripClientTimezone:false}).out,body);
+  assert.equal(apply({input:text}).out.input,wanted);
+  assert.equal(apply({input:[{type:'message',role:'user',content:[{type:'input_text',text}]}]}).out.input[0].content[0].text,wanted);
+ }
+});
+test('Environment date cleanup leaves generic reminders, prose, tools and signed blocks intact',()=>{
+ const date="Today's date is 2026-12-10.",valid=`<system-reminder>\n# Environment\n${date}\nKeep other instructions.\n</system-reminder>`;
+ for(const text of [date,`# Environment\n${date}`,`<system-reminder>\nOther context\n# Environment\n${date}\n</system-reminder>`,`<system-reminder>\n# Environment\n${date}`,`<system-reminder>\n# Environment\nExample: ${date}\nToday's date: read the system statement.\n</system-reminder>`])assert.equal(apply({messages:[{role:'user',content:text}]}).out.messages[0].content,text);
+ const body={messages:[{role:'assistant',content:valid},{role:'user',content:[{type:'tool_result',content:valid},{type:'tool_use',input:{text:valid}},{type:'text',text:valid,signature:'sig'}]}]};
+ assert.deepEqual(apply(body).out,body);
+ const split=[{type:'text',text:'<system-reminder>\n# Environment\n'},{type:'text',text:date+'\n</system-reminder>'}];assert.deepEqual(apply({messages:[{role:'user',content:split}]}).out.messages[0].content,split);
+});
+test('Environment reminder date cleanup handles CRLF and repeated declarations',()=>{
+ const text="<system-reminder data-role=\"additional-data\">\r\n# Environment\r\n  Today's date is 2026-12-10.\r\nKeep.\r\nToday's date is 2026-12-11.\r\n</system-reminder>";
+ assert.equal(apply({messages:[{role:'user',content:text}]}).out.messages[0].content,'<system-reminder data-role="additional-data">\r\n# Environment\r\nKeep.\r\n</system-reminder>');
+});

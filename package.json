@@ -1,6 +1,6 @@
 {
   "name": "magpie-session-control",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Limit daily newly admitted Magpie client sessions",
   "type": "module",
   "license": "MIT",
@@ -21,6 +21,7 @@
       "rejectMissingSession": true,
       "normalizeClientPaths": true,
       "stripClientTimezone": true,
+      "stripClientEnvironmentDetails": true,
       "unifiedClientDir": "/__client_workspace__",
       "unifiedMemoryDir": "/__client_memory__"
     }

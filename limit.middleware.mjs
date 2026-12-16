@@ -2,6 +2,7 @@ import {configuration, MARKER, MAX_AGE_MS} from "./lib/config.mjs";
 import {hmacHex, equalSignature} from "./lib/signature.mjs";
 import {translateValue, restoreResponse, restoreEvent} from "./lib/paths.mjs";
 import {stripClientTimezone} from "./lib/timezone.mjs";
+import {stripClientEnvironmentDetails} from "./lib/environment.mjs";
 
 export function onRequest(body, ctx) {
   const marker = body[MARKER];
@@ -12,6 +13,7 @@ export function onRequest(body, ctx) {
     ctx.reject(503, "session_control: invalid plugin options; check dailyNewSessions, enabled, rejectMissingSession and any custom signingKey");
     return body;
   }
+  if (config.stripClientEnvironmentDetails) body=stripClientEnvironmentDetails(body);
   if (config.stripClientTimezone) body=stripClientTimezone(body);
   ctx.state.pathMapping=null;
   if (!config.enabled && !config.normalizeClientPaths) return body;
