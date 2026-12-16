@@ -8,13 +8,13 @@ const zone='Asia/Shanghai';
 const env=`<env>\nTimezone: ${zone}\nToday's date: 2026-12-16\n</env>`;
 const cleaned="<env>\nToday's date: 2026-12-16\n</env>";
 function apply(body,options={}) {
- const opts={enabled:false,stripClientTimezone:true,...options};
+ const opts={enabled:false,normalizeClientPaths:false,stripClientTimezone:true,...options};
  const marked=createHook()(structuredClone(body),{session:'s',protocol:'anthropic',cwd:'/client/root',options:opts});
  const ctx={state:{},options:opts,reject:(s,m)=>assert.fail(`${s}: ${m}`)};
  return {out:onRequest(marked,ctx),ctx};
 }
-test('timezone stripping defaults off, validates boolean, works with quota/path toggles off',()=>{
- assert.equal(configuration().stripClientTimezone,false);
+test('timezone stripping defaults on, validates boolean, works with quota/path toggles off',()=>{
+ assert.equal(configuration().stripClientTimezone,true);
  assert.throws(()=>configuration({stripClientTimezone:'true'}),/booleans/);
  const body={system:env,messages:[]};
  assert.deepEqual(apply(body,{stripClientTimezone:false}).out,body);

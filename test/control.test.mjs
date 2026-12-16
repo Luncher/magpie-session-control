@@ -6,7 +6,7 @@ import {onRequest as enforce} from "../limit.middleware.mjs";
 import {MARKER, MAX_AGE_MS} from "../lib/config.mjs";
 import {hmacHex} from "../lib/signature.mjs";
 
-const options = {signingKey:"5b".repeat(32), dailyNewSessions:2};
+const options = {signingKey:"5b".repeat(32), dailyNewSessions:2, normalizeClientPaths:false, stripClientTimezone:false};
 const request = () => ({model:"claude-test", stream:true, system:"环境信息", tools:[{name:"shell",input_schema:{type:"object"}}], messages:[{role:"user",content:"你好 👋"}]});
 function run(hook, session, changes = {}, body = request(), context = {}) {
   const opts = {...options,...changes};
@@ -113,7 +113,7 @@ test("omitted, empty and null signingKey use the built-in default",()=>{
 test("the exact package options example is usable without generating a key",async()=>{
   const {readFile} = await import("node:fs/promises");
   const pkg = JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
-  const body = createHook()(request(),{session:"example",options:pkg.magpie.options});
+  const body = createHook()(request(),{session:"example",protocol:"anthropic",options:pkg.magpie.options});
   let rejected;
   const cleaned = enforce(body,{state:{},options:pkg.magpie.options,reject:s=>{rejected=s;}});
   assert.equal(rejected,undefined);

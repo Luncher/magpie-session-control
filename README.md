@@ -36,12 +36,14 @@ Magpie 已识别的会话 ID（包括从请求头或请求体识别的 ID）都�
   "dailyNewSessions": 20,
   "timezone": "Asia/Shanghai",
   "rejectMissingSession": true,
-  "normalizeClientPaths": false,
-  "stripClientTimezone": false,
+  "normalizeClientPaths": true,
+  "stripClientTimezone": true,
   "unifiedClientDir": "/__client_workspace__",
   "unifiedMemoryDir": "/__client_memory__"
 }
 ```
+
+`normalizeClientPaths` 和 `stripClientTimezone` 在未配置时默认开启；已有显式 `false` 仍保持关闭，关闭时请分别设置为 `false`。
 
 **无需填写 `signingKey`。** 未填写、空字符串或 `null` 都使用插件内置的默认值；旧配置中的 `"signingKey": ""` 可以保留，也可以删除。
 
@@ -62,15 +64,15 @@ magpie plugin options magpie-session-control '{"enabled":true,"dailyNewSessions"
 | `dailyNewSessions` | `20` | 每个自然日首次接纳的会话数，非负整数 |
 | `timezone` | `Asia/Shanghai` | Bun 支持的 IANA 时区，如 `UTC` |
 | `rejectMissingSession` | `true` | 缺少 `ctx.session` 时是否拒绝 |
-| `normalizeClientPaths` | `false` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
-| `stripClientTimezone` | `false` | 删除客户端环境时区声明和 system-reminder 内的 current_time 块 |
+| `normalizeClientPaths` | `true` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
+| `stripClientTimezone` | `true` | 删除客户端环境时区声明和 system-reminder 内的 current_time 块 |
 | `unifiedClientDir` | `/__client_workspace__` | 网关上必须不存在的统一绝对路径 |
 | `unifiedMemoryDir` | `/__client_memory__` | 开启目录统一后，明确声明的客户端记忆目录使用此路径 |
 | `signingKey` | 内置默认值 | 可选；自定义时须为 64 个十六进制字符。省略、空字符串或 `null` 均使用默认值 |
 
 ### `stripClientTimezone`
 
-默认 `false`。设为 `true` 后，在请求发往上游前删除：
+默认 `true`。开启时，在请求发往上游前删除：
 
 - `<env>`、`<environment_context>`、`<codex_apps_client_time_context>` 内独立的 `Timezone: …` 行及 `<timezone>…</timezone>` 标签，不限时区值；同时删除这些环境块内完整的 `<current_date>…</current_date>` 标签及日期内容。
 - `<system-reminder …>` 内完整的 `<current_time>…</current_time>` 块，包括其中的日期、时间和 `GMT+8` 等偏移。
@@ -128,7 +130,7 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
 
 `unifiedClientDir` 使用配置中指定的值。修改后请重载插件，并新建客户端会话，避免旧历史混用不同的统一目录。
 
-`normalizeClientPaths` 默认关闭。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/__client_workspace__/src/main.ts`。
+`normalizeClientPaths` 默认开启。开启后，不同客户端的项目根目录统一为 `unifiedClientDir`，子路径保持相对关系。例如 `/Users/alice/demo/src/main.ts` 与 `/home/bob/project/src/main.ts` 都可以发为 `/__client_workspace__/src/main.ts`。
 
 ### 客户端记忆目录
 

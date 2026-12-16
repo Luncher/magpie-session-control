@@ -883,3 +883,63 @@ func TestMemoryDirectoryMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultNormalizationOptions(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source}}})
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	body := []byte(`{"system":"CWD: /client/project\n<env>\nTimezone: Asia/Shanghai\n<current_date>2026-12-16</current_date>\n</env>","messages":[]}`)
+	for _, off := range []bool{false, true} {
+		if off {
+			if err := plugin.SetOptions(source, map[string]any{"normalizeClientPaths": false, "stripClientTimezone": false}); err != nil {
+				t.Fatal(err)
+			}
+			middleware.Reload()
+		}
+		h := plugin.GatewayBegin(t.Context(), body, plugin.GatewayContext{Protocol: "anthropic", Session: "default-check", Cwd: "/client/project"})
+		if h == nil {
+			t.Fatal("hook absent")
+		}
+		func() {
+			defer h.Close()
+			r := middleware.Begin(middleware.Info{Protocol: "anthropic"})
+			if r == nil {
+				t.Fatal("middleware absent")
+			}
+			defer r.End()
+			out, reject := r.Request(h.Body)
+			if reject != nil {
+				t.Fatalf("reject %+v", reject)
+			}
+			var got struct {
+				System string `json:"system"`
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := "CWD: /__client_workspace__\n<env>\n</env>"
+			if off {
+				var original struct {
+					System string `json:"system"`
+				}
+				json.Unmarshal(body, &original)
+				want = original.System
+			}
+			if got.System != want {
+				t.Fatalf("off=%t got %q want %q", off, got.System, want)
+			}
+		}()
+	}
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("middleware failed: %+v", state)
+		}
+	}
+}

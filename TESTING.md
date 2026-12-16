@@ -154,3 +154,12 @@ Magpie 实际 Bun + moejs 集成测试新增两份并发的不同目录请求，
 - 实际 Bun + moejs 全量集成通过。新增三协议 × 两客户端并发 × 两轮请求，验证独立记忆映射、缺省声明/cwd 的复用、JSON/SSE 正文与工具参数还原；包含多次匹配的大请求，middleware 无运行失败。原有额度、时区删除、线上目录回归通过。
 - 请求多路径替换对原文本匹配，嵌套根优先较长路径，避免生成后的虚拟路径再被其他映射替换。响应正文按独立虚拟标记还原，流式缓存只留可能的前缀；原有 EOF 未完成前缀无法补发限制保留。
 - 未修改 Magpie 核心、本机配置或客户端地址，未调用真实 Claude Code / Anthropic。
+
+
+## 默认开启目录统一和环境时间清理
+
+日期：2026-12-16（Asia/Shanghai）。
+
+- `normalizeClientPaths`、`stripClientTimezone` 的运行时默认值、package 编辑器示例、options 脚本及 README 同步为 true；显式 false 保留且两项可分别关闭。
+- Node / Bun 各 192 项通过。新增默认配置用例覆盖省略选项、两个独立关闭组合、package 示例与 options 脚本一致性。
+- 实际 Bun + moejs 全量集成通过，新增无选项默认开启及显式关闭用例，middleware 无运行失败。未修改本机 Magpie 配置。
