@@ -183,3 +183,20 @@ Magpie 实际 Bun + moejs 集成测试新增两份并发的不同目录请求，
 - Node / Bun 各 209 项通过。新增三项涵盖三协议、CRLF、多条日期、日期紧邻结束标签、开关关闭、不完整/跨文本块提醒跳过及保护范围。换回旧实现后两项专项回归失败。
 - 插件全量 Bun + moejs 集成在更新后的 Magpie `6e7acb5ee271f5d041bed06b6a4816221bd6d563` 通过，包括新增环境日期删除；未调用真实 Claude Code / Anthropic，未修改本机配置。
 - 最新 gateway 原函数验证使用临时 Go overlay，核心文件不改：12 组改写前后输入（含 8 段 VPS 环境样本）验证默认提示词识别、callerContext/movedParts、lean/append 分支和合并结果；4 个假 TUI 进程检查实际 system-prompt-file / append-system-prompt-file，及原有合并相关回归均通过。新增用户环境提醒中的日期已不再进入合并结果，其他指令保留。
+
+
+## 从记忆目录提取 HOME 并统一映射
+
+日期：2026-12-17（Asia/Shanghai）。
+
+- 新增 unifiedHomeDir，默认 /__client_home__，沿用 normalizeClientPaths。只从原始记忆声明或保存的记忆映射中，提取第一个完整 `.claude` 目录段之前的绝对路径；支持自定义位置、Windows 大小写和混合分隔符。不从 cwd 或普通文本补猜；没有目录段、空前缀、文件系统根及含 `.`/`..` 段的前缀跳过。覆盖近似名称、嵌套 `.claude`、无声明后的映射复用及请求/响应还原。
+- 三组根映射同时匹配原文，最长根优先，生成与还原结果不串联重写。HOME 恰好等于项目/记忆根时保留已有别名；虚拟路径需互不包含且不存在。正文、工具参数和结果等处理范围及协议保护规则保持一致。
+- Node / Bun 各 228 项通过。新增 19 项覆盖三组映射优先级、并发隔离、会话复用、无 cwd/无声明、Windows 混合大小写及分隔符/空格/中文、自定义标记、同根去重、虚拟路径校验、三协议所有切分位置、逐字符流、JSON/工具/Responses 快照及自由文本工具还原。替换为旧 hook/配置/middleware 后 19 项新增测试失败。
+- 三个 VPS 批次的原始记忆声明及 cwd 提取为 test/home-vps-fixtures.json，共 8 组（用户名匿名化），覆盖 macOS、Windows、Linux、root。预期 HOME 为 `.claude` 前的路径，非 OS 查询结果；附加文件路径为派生测试探针。真实 Bun + moejs 全量集成通过，新增 8 样本 × 三协议 × 两轮请求 = 48 场景，验证映射、后续复用、JSON 工具及逐字符 SSE 文本还原，middleware 无运行失败。
+- 对 Magpie 6e7acb5ee 的临时 overlay 验证通过：12 组输入检查默认提示词识别、callerContext/movedParts 与合并分支；4 个隔离假 TUI 进程检查实际 system-prompt-file / append-system-prompt-file 含 HOME 别名且指令保留。未调用真实 Claude Code / Anthropic，未修改核心或本机配置。既有 EOF 半截标记无法补发限制保留。
+
+### HOME 提取规则回归
+
+- HOME 改为取原始记忆声明中第一个完整 `.claude` 目录段之前的绝对路径；缺失时跳过新建 HOME 映射，仍复用已保存的记忆映射。
+- 三批 VPS 中提取到的 802 条记忆声明全部通过新规则，结果与原规则一致；另覆盖自定义位置、近似名称、嵌套目录、Windows 大小写与混合分隔符、根目录和点路径。旧规则运行新增用例失败。
+- Node 与 Bun 各 229 项通过，真实 Bun hook + moejs 全量集成通过，包含 48 个 HOME 映射场景；未调用真实 Claude Code / Anthropic。

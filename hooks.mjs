@@ -3,7 +3,7 @@ import {configuration, MARKER} from "./lib/config.mjs";
 import {createCounter} from "./lib/counter.mjs";
 import {lstatSync} from "node:fs";
 import {pathMapping, cleanRoot} from "./lib/paths.mjs";
-import {memoryDirectories, memoryMapping, withMemoryMapping} from "./lib/memory.mjs";
+import {memoryDirectories, memoryMapping, withMemoryMapping, homeFromMemory} from "./lib/memory.mjs";
 
 // Factory permits deterministic clock tests; Magpie uses the single export below.
 export function createHook(now = Date.now) {
@@ -17,7 +17,7 @@ export function createHook(now = Date.now) {
     catch { return body; } // Middleware reports a configuration error (503).
     if (!config.enabled && !config.normalizeClientPaths) return body;
     const issuedAt = now();
-    let mapping=null, project=null, memory=null, pathError="";
+    let mapping=null, project=null, memory=null, home=null, pathError="";
     let identity="";
     if (config.normalizeClientPaths) {
       if (!["anthropic","chat","responses"].includes(ctx.protocol)) pathError="unsupported_protocol";
@@ -36,18 +36,25 @@ export function createHook(now = Date.now) {
       if (priorMemory && root && (priorMemory.windows ? priorMemory.source.toLowerCase()!==root.toLowerCase() : priorMemory.source!==root)) pathError="session_memory_changed";
       memory=priorMemory ? {...priorMemory,virtual:config.unifiedMemoryDir} : memoryMapping(root,config.unifiedMemoryDir);
       if (memory) {
+        home=pathMapping(homeFromMemory(memory.source),config.unifiedHomeDir);
+        // Equal roots have one canonical alias: prefer project/memory to HOME.
+        if(home && [project,memory].some(m=>m && (home.windows ? m.source.toLowerCase()===home.source.toLowerCase() : m.source===home.source))) home=null;
+        if(home) {
+          try {lstatSync(config.unifiedHomeDir);pathError="virtual_home_exists";}
+          catch(error) {if(error.code!=="ENOENT" && error.code!=="ENOTDIR") pathError="virtual_directory_unchecked";}
+        }
         try {lstatSync(config.unifiedMemoryDir);pathError="virtual_memory_exists";}
         catch(error) {if(error.code!=="ENOENT" && error.code!=="ENOTDIR") pathError="virtual_directory_unchecked";}
-        const maps=[project,memory].filter(Boolean);
+        const maps=[project,memory,home].filter(Boolean);
         // Actual roots must not contain a virtual root: that would make a
         // generated client path ambiguous on a later history round trip.
-        for(const m of maps) for(const v of [config.unifiedClientDir,config.unifiedMemoryDir]) {
+        for(const m of maps) for(const v of [config.unifiedClientDir,config.unifiedMemoryDir,config.unifiedHomeDir]) {
           const source=m.windows ? m.source.toLowerCase() : m.source;
           if(source===v || source.startsWith(v+"/")) pathError="ambiguous_path_mapping";
         }
         if(project && (project.windows && memory.windows ? project.source.toLowerCase()===memory.source.toLowerCase() : project.source===memory.source)) pathError="ambiguous_path_mapping";
       }
-      mapping=withMemoryMapping(project,memory);
+      mapping=withMemoryMapping(project,memory,home);
     }
     let decision;
     try { decision = config.enabled && !pathError ? decide(ctx, config, issuedAt) : {code:"disabled",day:"",timezone:config.timezone,used:0,limit:config.dailyNewSessions}; }
@@ -58,7 +65,7 @@ export function createHook(now = Date.now) {
     }
     // ASCII escapes keep the portable HMAC byte-compatible for Unicode roots.
     const payload = JSON.stringify({v:1, issuedAt, nonce:randomUUID(), ...decision, normalizeClientPaths:config.normalizeClientPaths,
-      unifiedClientDir:config.unifiedClientDir,unifiedMemoryDir:config.unifiedMemoryDir,mapping,pathError}).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+      unifiedClientDir:config.unifiedClientDir,unifiedMemoryDir:config.unifiedMemoryDir,unifiedHomeDir:config.unifiedHomeDir,mapping,pathError}).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
     const mac = createHmac("sha256", Buffer.from(config.signingKey, "hex")).update(payload).digest("hex");
     body[MARKER] = {payload, mac};
     return body;

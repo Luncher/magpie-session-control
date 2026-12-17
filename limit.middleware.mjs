@@ -28,7 +28,7 @@ export function onRequest(body, ctx) {
     if (proof.v !== 1 || !Number.isSafeInteger(proof.issuedAt) || age < -5000 || age > MAX_AGE_MS ||
         proof.limit !== config.dailyNewSessions || proof.timezone !== config.timezone ||
         !Number.isSafeInteger(proof.used) || proof.used < 0 || typeof proof.day !== "string" ||
-        proof.normalizeClientPaths!==config.normalizeClientPaths || proof.unifiedClientDir!==config.unifiedClientDir || proof.unifiedMemoryDir!==config.unifiedMemoryDir) {
+        proof.normalizeClientPaths!==config.normalizeClientPaths || proof.unifiedClientDir!==config.unifiedClientDir || proof.unifiedMemoryDir!==config.unifiedMemoryDir || proof.unifiedHomeDir!==config.unifiedHomeDir) {
       throw new Error("stale proof");
     }
   } catch {
@@ -40,6 +40,7 @@ export function onRequest(body, ctx) {
       unsupported_protocol:[400,"path normalization supports Messages, Chat Completions and Responses only"],
       virtual_directory_exists:[503,"unifiedClientDir exists on the gateway; choose a nonexistent directory"],
       virtual_directory_unchecked:[503,"cannot verify that unifiedClientDir is nonexistent"],
+      virtual_home_exists:[503,"unifiedHomeDir exists on the gateway; choose a nonexistent directory"],
       virtual_memory_exists:[503,"unifiedMemoryDir exists on the gateway; choose a nonexistent directory"],
       session_memory_changed:[409,"session memory directory changed or is ambiguous; use a new session ID"],
       ambiguous_path_mapping:[409,"client and virtual path mappings are ambiguous"],

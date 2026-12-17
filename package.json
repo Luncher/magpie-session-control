@@ -1,6 +1,6 @@
 {
   "name": "magpie-session-control",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Limit daily newly admitted Magpie client sessions",
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,8 @@
       "stripClientTimezone": true,
       "stripClientEnvironmentDetails": true,
       "unifiedClientDir": "/__client_workspace__",
-      "unifiedMemoryDir": "/__client_memory__"
+      "unifiedMemoryDir": "/__client_memory__",
+      "unifiedHomeDir": "/__client_home__"
     }
   },
   "engines": {"node": ">=20"}

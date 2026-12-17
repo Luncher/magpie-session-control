@@ -40,11 +40,12 @@ Magpie 已识别的会话 ID（包括从请求头或请求体识别的 ID）都�
   "stripClientTimezone": true,
   "stripClientEnvironmentDetails": true,
   "unifiedClientDir": "/__client_workspace__",
-  "unifiedMemoryDir": "/__client_memory__"
+  "unifiedMemoryDir": "/__client_memory__",
+  "unifiedHomeDir": "/__client_home__"
 }
 ```
 
-`normalizeClientPaths` 和 `stripClientTimezone` 在未配置时默认开启；已有显式 `false` 仍保持关闭，关闭时请分别设置为 `false`。
+下面五个布尔开关在未配置时均默认 `true`；已有显式 `false` 仍保持关闭。
 
 **无需填写 `signingKey`。** 未填写、空字符串或 `null` 都使用插件内置的默认值；旧配置中的 `"signingKey": ""` 可以保留，也可以删除。
 
@@ -61,16 +62,31 @@ magpie plugin options magpie-session-control '{"enabled":true,"dailyNewSessions"
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
-| `enabled` | `true` | 是否启用限制 |
+| `enabled` | `true` | 会话限额开关：控制每日新增计数、超限拒绝和缺少会话 ID 的检查；不控制目录与环境信息处理 |
 | `dailyNewSessions` | `20` | 每个自然日首次接纳的会话数，非负整数 |
-| `timezone` | `Asia/Shanghai` | Bun 支持的 IANA 时区，如 `UTC` |
-| `rejectMissingSession` | `true` | 缺少 `ctx.session` 时是否拒绝 |
-| `normalizeClientPaths` | `true` | 开启 Messages / Chat Completions / Responses 客户端项目根目录统一替换 |
-| `stripClientTimezone` | `true` | 删除客户端环境时区声明和 system-reminder 内的 current_time 块 |
+| `timezone` | `Asia/Shanghai` | 每日额度按哪个时区划分自然日；使用 Bun 支持的 IANA 时区，如 `UTC`，不改写客户端时区 |
+| `rejectMissingSession` | `true` | 仅在 `enabled: true` 时生效：缺少有效 `ctx.session` 则拒绝；设为 `false` 时放行且不计数 |
+| `normalizeClientPaths` | `true` | 统一项目、记忆、HOME 三类目录，并在响应中还原对应路径；支持 Messages / Chat Completions / Responses |
+| `stripClientTimezone` | `true` | 删除匹配规则的客户端时区、日期和当前时间声明；具体范围见下文 |
 | `stripClientEnvironmentDetails` | `true` | 删除环境说明中的精确 OS 版本和用户名 |
-| `unifiedClientDir` | `/__client_workspace__` | 网关上必须不存在的统一绝对路径 |
+| `unifiedClientDir` | `/__client_workspace__` | 开启目录统一后，由 `ctx.cwd` 确定的客户端项目根目录使用此路径；网关上必须不存在 |
 | `unifiedMemoryDir` | `/__client_memory__` | 开启目录统一后，明确声明的客户端记忆目录使用此路径 |
+| `unifiedHomeDir` | `/__client_home__` | 从记忆声明提取的客户端主目录使用此路径 |
 | `signingKey` | 内置默认值 | 可选；自定义时须为 64 个十六进制字符。省略、空字符串或 `null` 均使用默认值 |
+
+### 开关分别控制什么
+
+- **`enabled`：会话限额。** `true` 时检查会话 ID、对首次接纳的会话计数，超限拒绝；`false` 时关闭这些检查。它不是整个插件的总开关，其他功能仍按各自开关执行。
+- **`rejectMissingSession`：缺少会话 ID 时的策略。** 只在会话限额开启时生效。`true` 返回 HTTP 400；`false` 放行且不计数，即使当天额度已用完也会放行。若目录统一开启，没有会话 ID 的请求仍可使用当次识别的路径，但不保存会话映射。
+- **`normalizeClientPaths`：三类目录替换及响应还原。** `true` 时将项目目录替换为 `unifiedClientDir`、明确声明的记忆目录替换为 `unifiedMemoryDir`、从记忆声明提取的 HOME 替换为 `unifiedHomeDir`；响应正文和工具参数中的对应路径还原给客户端。`false` 时关闭这三类目录的替换、还原及映射检查。三类目录共用这个开关，没有各自的独立开关；缺少某类目录来源且没有历史映射时，仅跳过该类。
+- **`stripClientTimezone`：请求中的环境时间清理。** `true` 时删除下文列出的时区、日期和当前时间声明；`false` 时保留。不影响额度配置 `timezone`，也不修改服务器时区或响应。
+- **`stripClientEnvironmentDetails`：请求中的环境详情清理。** `true` 时删除匹配环境段里的精确 `OS Version` 和 `User name` 行；`false` 时保留。保留 `Platform`、`Shell` 等其他环境说明，响应不处理。
+
+常见组合：只使用目录统一及环境清理，设 `enabled: false`，其余三个功能开关保持 `true`；只使用会话限额，将 `normalizeClientPaths`、`stripClientTimezone`、`stripClientEnvironmentDetails` 都设为 `false`。关闭全部功能时将 `enabled` 和这三个功能开关都设为 `false`，或直接停用插件。
+
+`dailyNewSessions`、`timezone`、三个 `unified…Dir` 和 `signingKey` 是参数，不是开关。三个统一目录参数仅用于目录统一功能；配置校验始终执行，关闭相关功能时也应保留合法值。
+
+保存配置后，停用再启用插件以重新加载。修改三个统一目录值后，请新建客户端会话，避免旧历史混用不同的虚拟路径。
 
 ### `stripClientEnvironmentDetails`
 
@@ -132,7 +148,8 @@ Magpie 必须启用内置的 **middleware** 功能，否则不会执行拒绝入
   "rejectMissingSession": true,
   "normalizeClientPaths": true,
   "unifiedClientDir": "/__client_workspace__",
-  "unifiedMemoryDir": "/__client_memory__"
+  "unifiedMemoryDir": "/__client_memory__",
+  "unifiedHomeDir": "/__client_home__"
 }
 ```
 
@@ -153,7 +170,23 @@ You have a persistent file-based memory at `/Users/alice/.claude/projects/-Users
 
 记忆目录与项目目录分别按会话保存映射，后续省略声明或 cwd 仍可复用；缺少会话 ID 且允许放行时只用于当次请求。请求中的记忆路径及其子路径采用与项目目录相同的替换范围，响应正文、工具参数和流式片段按对应映射还原。客户端仍在自己的记忆目录读写，网关不创建它，也不修改 Claude Code 的自动记忆设置。
 
-`unifiedMemoryDir` 默认 `/__client_memory__`，可自定义。必须为网关上不存在的绝对 POSIX 路径；识别到记忆映射后发现该路径已存在则返回 503。两个统一目录字符串不能相同或相互包含，避免还原歧义。Windows 记忆路径还原为正斜杠形式。现有流式正文末尾不完整标记无法补发的限制也适用于记忆路径。
+`unifiedMemoryDir` 默认 `/__client_memory__`，可自定义。必须为网关上不存在的绝对 POSIX 路径；识别到记忆映射后发现该路径已存在则返回 503。三个统一目录字符串不能相同或相互包含，避免还原歧义。Windows 记忆路径还原为正斜杠形式。现有流式正文末尾不完整标记无法补发的限制也适用于记忆路径。
+
+### 客户端 HOME 目录
+
+开启 `normalizeClientPaths` 后，从原始记忆目录声明中，取第一个完整 `.claude` 目录段之前的绝对路径作为 HOME。例如 `/Users/alice/.claude/projects/xxx/memory/` 提取 `/Users/alice`，`/custom/alice/.claude/projects/xxx/memory/` 提取 `/custom/alice`。Windows 支持两种斜杠和大小写变化；`.claude-backup` 等名称不匹配。不从 cwd、普通正文或编码后的项目名猜 HOME；没有匹配目录段、前缀为空或只有文件系统根目录时跳过。已有记忆映射时，后续请求省略声明仍可复用。
+
+`unifiedHomeDir` 默认 `/__client_home__`，用于系统指令、普通正文、历史工具参数、工具结果和描述中的 HOME 及其子路径；保护范围与项目目录一致。项目和记忆根目录优先，HOME 兜底，例如：
+
+```text
+/Users/alice/project/a.ts → /__client_workspace__/a.ts
+/Users/alice/.claude/projects/demo/memory/MEMORY.md → /__client_memory__/MEMORY.md
+/Users/alice/.codex/config.toml → /__client_home__/.codex/config.toml
+```
+
+三组路径对原文同时匹配，真实根目录较长者优先；生成的虚拟路径不再参与替换。真实 HOME 恰好等于项目根或记忆根时，保留该根原有映射，不再分配第二个别名。响应正文、JSON/SSE 工具参数和 Responses 自由文本工具按各自映射还原，已还原路径不再参与替换；不同会话独立，Windows 返回正斜杠。普通流式正文未完成标记无法在结束时补发的限制保持不变。
+
+三个统一路径必须互不包含。识别出 HOME 映射后，若网关上的 `unifiedHomeDir` 已存在文件、目录或符号链接则返回 503；插件不创建目录。HOME 来源是记忆目录中 `.claude` 前的路径，不等于查询了客户端操作系统；客户端使用自定义配置位置时，归一化的是该位置的前缀。
 
 ### 根目录与会话映射
 

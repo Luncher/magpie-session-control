@@ -1053,3 +1053,161 @@ func TestVpsEnvironmentDetails(t *testing.T) {
 	}
 	t.Logf("VPS environment fixtures: %d cases", cases)
 }
+
+func TestVpsHomeMappings(t *testing.T) {
+	source := os.Getenv("SESSION_CONTROL_SOURCE")
+	data, err := os.ReadFile(filepath.Join(source, "test", "home-vps-fixtures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		Samples []struct {
+			Batch       string `json:"batch"`
+			Cwd         string `json:"cwd"`
+			Memory      string `json:"memory"`
+			Home        string `json:"home"`
+			Declaration string `json:"declaration"`
+		} `json:"samples"`
+	}
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	wp, mp, hp := filepath.Join(base, "project"), filepath.Join(base, "memory"), filepath.Join(base, "home")
+	options := map[string]any{"enabled": false, "normalizeClientPaths": true, "unifiedClientDir": wp, "unifiedMemoryDir": mp, "unifiedHomeDir": hp}
+	if err := os.MkdirAll(filepath.Dir(plugin.ListPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := json.Marshal(plugin.List{Plugins: []plugin.Entry{{Spec: source, Options: options}}})
+	if err := os.WriteFile(plugin.ListPath(), list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	middleware.Reload()
+	t.Cleanup(func() { plugin.Settle(); middleware.Reload() })
+	cases := 0
+	for _, protocol := range []string{"anthropic", "chat", "responses"} {
+		for i, f := range fixtures.Samples {
+			mem := strings.TrimRight(strings.ReplaceAll(f.Memory, `\`, "/"), "/")
+			original := map[string]string{"home": f.Home + "/.codex/config.toml", "memory": mem + "/MEMORY.md", "project": strings.ReplaceAll(f.Cwd, `\`, "/") + "/src/main.ts"}
+			virtual := map[string]string{"home": hp + "/.codex/config.toml", "memory": mp + "/MEMORY.md", "project": wp + "/src/main.ts"}
+			system := "CWD: " + f.Cwd + "\n" + f.Declaration
+			body := map[string]any{"messages": []any{}, "input": []any{}}
+			switch protocol {
+			case "anthropic":
+				body["system"] = system
+			case "chat":
+				body["messages"] = []any{map[string]string{"role": "system", "content": system}}
+			case "responses":
+				body["instructions"] = system
+			}
+			for turn := range 2 {
+				if turn == 1 {
+					body = map[string]any{"messages": []any{map[string]string{"role": "user", "content": original["home"]}}, "input": []any{map[string]string{"role": "user", "content": original["home"]}}}
+				}
+				raw, _ := json.Marshal(body)
+				cwd := f.Cwd
+				if turn == 1 {
+					cwd = ""
+				}
+				h := plugin.GatewayBegin(t.Context(), raw, plugin.GatewayContext{Protocol: protocol, Session: fmt.Sprintf("home-%s-%d", protocol, i), Cwd: cwd})
+				if h == nil {
+					t.Fatal("hook absent")
+				}
+				func() {
+					defer h.Close()
+					r := middleware.Begin(middleware.Info{Protocol: protocol})
+					if r == nil {
+						t.Fatal("middleware absent")
+					}
+					defer r.End()
+					out, reject := r.Request(h.Body)
+					if reject != nil {
+						t.Fatalf("%s %s reject: %+v", f.Batch, protocol, reject)
+					}
+					if turn == 0 && !strings.Contains(string(out), mp) {
+						t.Fatal("memory declaration not normalized")
+					}
+					if turn == 1 && !strings.Contains(string(out), hp) {
+						t.Fatal("saved HOME mapping not reused")
+					}
+					args, _ := json.Marshal(virtual)
+					var reply any
+					switch protocol {
+					case "anthropic":
+						reply = map[string]any{"content": []any{map[string]any{"type": "tool_use", "input": virtual}}}
+					case "chat":
+						reply = map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]string{"arguments": string(args)}}}}}}}
+					case "responses":
+						reply = map[string]any{"output": []any{map[string]string{"type": "function_call", "arguments": string(args)}}}
+					}
+					rec := httptest.NewRecorder()
+					w, done := r.Wrap(rec)
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(reply)
+					done()
+					var result map[string]any
+					json.Unmarshal(rec.Body.Bytes(), &result)
+					var actual map[string]string
+					switch protocol {
+					case "anthropic":
+						b, _ := json.Marshal(result["content"].([]any)[0].(map[string]any)["input"])
+						json.Unmarshal(b, &actual)
+					case "chat":
+						json.Unmarshal([]byte(result["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)["arguments"].(string)), &actual)
+					case "responses":
+						json.Unmarshal([]byte(result["output"].([]any)[0].(map[string]any)["arguments"].(string)), &actual)
+					}
+					for k, want := range original {
+						if actual[k] != want {
+							t.Fatalf("%s %s %s: got %q want %q", f.Batch, protocol, k, actual[k], want)
+						}
+					}
+					rec = httptest.NewRecorder()
+					w, done = r.Wrap(rec)
+					w.Header().Set("Content-Type", "text/event-stream")
+					text := virtual["home"] + " " + virtual["memory"] + " " + virtual["project"]
+					for _, char := range text {
+						var event any
+						switch protocol {
+						case "anthropic":
+							event = map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]string{"type": "text_delta", "text": string(char)}}
+						case "chat":
+							event = map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": string(char)}}}}
+						case "responses":
+							event = map[string]any{"type": "response.output_text.delta", "item_id": "text", "delta": string(char)}
+						}
+						b, _ := json.Marshal(event)
+						fmt.Fprintf(w, "data: %s\n\n", b)
+					}
+					done()
+					var joined strings.Builder
+					for _, line := range strings.Split(rec.Body.String(), "\n") {
+						if !strings.HasPrefix(line, "data: {") {
+							continue
+						}
+						var e map[string]any
+						json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &e)
+						switch protocol {
+						case "anthropic":
+							joined.WriteString(e["delta"].(map[string]any)["text"].(string))
+						case "chat":
+							joined.WriteString(e["choices"].([]any)[0].(map[string]any)["delta"].(map[string]any)["content"].(string))
+						case "responses":
+							joined.WriteString(e["delta"].(string))
+						}
+					}
+					if joined.String() != original["home"]+" "+original["memory"]+" "+original["project"] {
+						t.Fatalf("%s %s SSE mismatch: %q", f.Batch, protocol, joined.String())
+					}
+				}()
+				cases++
+			}
+		}
+	}
+	for _, state := range middleware.States() {
+		if state.Failures != 0 || state.Error != "" {
+			t.Errorf("middleware failed: %+v", state)
+		}
+	}
+	t.Logf("VPS HOME fixtures: %d cases", cases)
+}

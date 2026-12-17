@@ -1,0 +1,93 @@
+{
+  "description": "Memory declarations and cwd from three archived VPS batches, with usernames pseudonymized. home is the expected conventional prefix, not OS-confirmed HOME. Extra file paths in tests are derived probes.",
+  "samples": [
+    {
+      "batch": "acls431/2026-12-14/114650",
+      "archive": "2026-12-10/095632-a0e57f6b31b6653e",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[0].content[4].text",
+      "kind": "windows",
+      "cwd": "C:\\Users\\fixture-user\\.gemini\\codex-castor\\worktrees\\live-eval-actual-duration-frontend",
+      "memory": "C:\\Users\\fixture-user\\.claude\\projects\\I--AiWorkspace-digital-human-studio-all--git-modules-frontend\\memory\\",
+      "home": "C:/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `C:\\Users\\fixture-user\\.claude\\projects\\I--AiWorkspace-digital-human-studio-all--git-modules-frontend\\memory\\`."
+    },
+    {
+      "batch": "acls431/2026-12-14/114650",
+      "archive": "2026-12-10/100926-0136955e7ddccb44",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[0].content[4].text",
+      "kind": "mac",
+      "cwd": "/Users/fixture-user/workspaces/marvis-cloud/fix-kb-detail-create-session",
+      "memory": "/Users/fixture-user/.claude/projects/-Users-fixture-user-Project-marvis-marvis-cloud/memory/",
+      "home": "/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `/Users/fixture-user/.claude/projects/-Users-fixture-user-Project-marvis-marvis-cloud/memory/`."
+    },
+    {
+      "batch": "acls431/2026-12-14/114650",
+      "archive": "2026-12-10/113009-79167ae3c905c6ae",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[4].content",
+      "kind": "root",
+      "cwd": "/root/project/go-project/marvis-cloud-agent/worker",
+      "memory": "/root/.claude/projects/-root-project-go-project-marvis-cloud-agent/memory/",
+      "home": "/root",
+      "declaration": "You have a persistent file-based memory at `/root/.claude/projects/-root-project-go-project-marvis-cloud-agent/memory/`."
+    },
+    {
+      "batch": "amcsea1/2026-12-14/114045",
+      "archive": "2026-12-11/135809-8162340d3cb65698",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[0].content[4].text",
+      "kind": "windows",
+      "cwd": "I:\\AiWorkspace\\digital-human-studio-all\\frontend",
+      "memory": "C:\\Users\\fixture-user\\.claude\\projects\\I--AiWorkspace-digital-human-studio-all-frontend\\memory\\",
+      "home": "C:/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `C:\\Users\\fixture-user\\.claude\\projects\\I--AiWorkspace-digital-human-studio-all-frontend\\memory\\`."
+    },
+    {
+      "batch": "amcsea1/2026-12-14/114045",
+      "archive": "2026-12-11/154423-c5253d5e835d6aa7",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[1].content",
+      "kind": "linux",
+      "cwd": "/root/project/fixture-user_project/marvis-cloud-agent-2",
+      "memory": "/home/fixture-user/.claude/projects/-root-project-fixture-user-project-marvis-cloud-agent-2/memory/",
+      "home": "/home/fixture-user",
+      "declaration": "You have a persistent file-based memory at `/home/fixture-user/.claude/projects/-root-project-fixture-user-project-marvis-cloud-agent-2/memory/`."
+    },
+    {
+      "batch": "amcsea1/2026-12-14/114045",
+      "archive": "2026-12-12/002856-c9eeee7f7696be4e",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[0].content[4].text",
+      "kind": "mac",
+      "cwd": "/Users/fixture-user/.t3/worktrees/aigamefactory/feature-20261028-home-f-db03b3cd3d3223cd",
+      "memory": "/Users/fixture-user/.claude/projects/-Users-fixture-user-projects-aigamefactory/memory/",
+      "home": "/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `/Users/fixture-user/.claude/projects/-Users-fixture-user-projects-aigamefactory/memory/`."
+    },
+    {
+      "batch": "amc-newj1/2026-12-11/151200",
+      "archive": "2026-12-08/033948-e539270b6706c5e3",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[1].content[0].text",
+      "kind": "mac",
+      "cwd": "/Users/fixture-user/work/linc",
+      "memory": "/Users/fixture-user/.claude/projects/-Users-chen-lin-work-linc/memory/",
+      "home": "/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `/Users/fixture-user/.claude/projects/-Users-chen-lin-work-linc/memory/`."
+    },
+    {
+      "batch": "amc-newj1/2026-12-11/151200",
+      "archive": "2026-12-08/051041-3b15ee30bc61917b",
+      "memory_json_path": "system[2].text",
+      "cwd_json_path": "messages[1].content[0].text",
+      "kind": "windows",
+      "cwd": "D:\\project\\ehsy\\recommend-customer",
+      "memory": "C:\\Users\\fixture-user\\.claude\\projects\\D--project-ehsy-recommend-customer\\memory\\",
+      "home": "C:/Users/fixture-user",
+      "declaration": "You have a persistent file-based memory at `C:\\Users\\fixture-user\\.claude\\projects\\D--project-ehsy-recommend-customer\\memory\\`."
+    }
+  ]
+}
