@@ -1,0 +1,58 @@
+[
+  {
+    "host": "dals1",
+    "archive": "2026-12-18/034318-b0ca25cd160b8591.json",
+    "note": "Minimal original safety-context fields and identity lines; no private dialogue or credentials.",
+    "cwd": "/__clite__",
+    "system": [
+      {
+        "type": "text",
+        "text": "x-anthropic-billing-header: cc_version=2.1.352.b90; cc_entrypoint=cli; cc_is_subagent=true;"
+      },
+      {
+        "type": "text",
+        "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "safeguards": [
+      {
+        "type": "dangerous_tool_use",
+        "classifier_context": {
+          "home_dir": "/Users/xm",
+          "live_cwd": "/__clite__"
+        }
+      }
+    ]
+  },
+  {
+    "host": "dals2",
+    "archive": "2026-12-17/103755-912fe86ecbe0a229.json",
+    "note": "Minimal original safety-context fields and identity lines; no private dialogue or credentials.",
+    "cwd": "/__clixs__",
+    "system": [
+      {
+        "type": "text",
+        "text": "x-anthropic-billing-header: cc_version=2.1.351.d1e; cc_entrypoint=cli; cc_is_subagent=true;"
+      },
+      {
+        "type": "text",
+        "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "safeguards": [
+      {
+        "type": "dangerous_tool_use",
+        "classifier_context": {
+          "home_dir": "/Users/nighca",
+          "live_cwd": "/__clixs__"
+        }
+      }
+    ]
+  }
+]

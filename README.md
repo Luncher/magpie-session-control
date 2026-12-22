@@ -174,7 +174,9 @@ You have a persistent file-based memory at `/Users/alice/.claude/projects/-Users
 
 ### 客户端 HOME 目录
 
-开启 `normalizeClientPaths` 后，从原始记忆目录声明中，取第一个完整 `.claude` 目录段之前的绝对路径作为 HOME。例如 `/Users/alice/.claude/projects/xxx/memory/` 提取 `/Users/alice`，`/custom/alice/.claude/projects/xxx/memory/` 提取 `/custom/alice`。Windows 支持两种斜杠和大小写变化；`.claude-backup` 等名称不匹配。不从 cwd、普通正文或编码后的项目名猜 HOME；没有匹配目录段、前缀为空或只有文件系统根目录时跳过。已有记忆映射时，后续请求省略声明仍可复用。
+开启 `normalizeClientPaths` 后，优先复用当前会话已保存的 HOME；没有时从原始记忆目录声明中，取第一个完整 `.claude` 目录段之前的绝对路径作为 HOME。例如 `/Users/alice/.claude/projects/xxx/memory/` 提取 `/Users/alice`，`/custom/alice/.claude/projects/xxx/memory/` 提取 `/custom/alice`。没有可提取的记忆来源时，使用请求顶层 `safeguards[].classifier_context.home_dir` 中唯一、有效的绝对路径作为补充，适用于不带记忆声明的普通请求及子代理请求。Windows 支持两种斜杠和大小写变化；`.claude-backup` 等名称不匹配。
+
+不从 cwd、普通正文、历史 `prior_turn_context` 或其他会话猜 HOME。空值、相对路径、文件系统根目录、含点路径段的补充来源及已是三个统一目录之一或其子目录的补充值跳过。多个有效 HOME 或来源互相矛盾时，不新建 HOME 映射；已有 HOME 不变，不新增拒绝行为，冲突仅记录在插件内部请求状态。项目和记忆映射继续按各自规则处理。有效 HOME 按会话保存，后续省略记忆声明和 `home_dir` 仍可复用；缺少会话 ID 且放行时只用于当次请求。
 
 `unifiedHomeDir` 默认 `/__client_home__`，用于系统指令、普通正文、历史工具参数、工具结果和描述中的 HOME 及其子路径；保护范围与项目目录一致。项目和记忆根目录优先，HOME 兜底，例如：
 
@@ -186,7 +188,7 @@ You have a persistent file-based memory at `/Users/alice/.claude/projects/-Users
 
 三组路径对原文同时匹配，真实根目录较长者优先；生成的虚拟路径不再参与替换。真实 HOME 恰好等于项目根或记忆根时，保留该根原有映射，不再分配第二个别名。响应正文、JSON/SSE 工具参数和 Responses 自由文本工具按各自映射还原，已还原路径不再参与替换；不同会话独立，Windows 返回正斜杠。普通流式正文未完成标记无法在结束时补发的限制保持不变。
 
-三个统一路径必须互不包含。识别出 HOME 映射后，若网关上的 `unifiedHomeDir` 已存在文件、目录或符号链接则返回 503；插件不创建目录。HOME 来源是记忆目录中 `.claude` 前的路径，不等于查询了客户端操作系统；客户端使用自定义配置位置时，归一化的是该位置的前缀。
+三个统一路径必须互不包含。识别出 HOME 映射后，若网关上的 `unifiedHomeDir` 已存在文件、目录或符号链接则返回 503；插件不创建目录。HOME 来源是记忆声明中的前缀或客户端明确提供的 `home_dir`，不等于查询了客户端操作系统；自定义配置位置与 `home_dir` 不一致时按上述冲突规则处理。请求替换与响应还原范围保持一致，不修改权限模式或允许/拒绝规则的结构。
 
 ### 根目录与会话映射
 

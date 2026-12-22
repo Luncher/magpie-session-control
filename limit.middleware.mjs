@@ -16,6 +16,7 @@ export function onRequest(body, ctx) {
   if (config.stripClientEnvironmentDetails) body=stripClientEnvironmentDetails(body);
   if (config.stripClientTimezone) body=stripClientTimezone(body);
   ctx.state.pathMapping=null;
+  ctx.state.homeConflict=false;
   if (!config.enabled && !config.normalizeClientPaths) return body;
   let proof;
   try {
@@ -51,6 +52,7 @@ export function onRequest(body, ctx) {
     return body;
   }
   function accepted() {
+    ctx.state.homeConflict=proof.homeConflict===true;
     ctx.state.pathMapping=config.normalizeClientPaths ? proof.mapping : null;
     return ctx.state.pathMapping ? translateValue(body,ctx.state.pathMapping) : body;
   }

@@ -1060,17 +1060,37 @@ func TestVpsHomeMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type homeFixture struct {
+		Batch       string `json:"batch"`
+		Cwd         string `json:"cwd"`
+		Memory      string `json:"memory"`
+		Home        string `json:"home"`
+		Declaration string `json:"declaration"`
+	}
 	var fixtures struct {
-		Samples []struct {
-			Batch       string `json:"batch"`
-			Cwd         string `json:"cwd"`
-			Memory      string `json:"memory"`
-			Home        string `json:"home"`
-			Declaration string `json:"declaration"`
-		} `json:"samples"`
+		Samples []homeFixture `json:"samples"`
 	}
 	if err := json.Unmarshal(data, &fixtures); err != nil {
 		t.Fatal(err)
+	}
+	data, err = os.ReadFile(filepath.Join(source, "test", "safeguard-home-vps-fixtures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subagents []struct {
+		Host       string `json:"host"`
+		Cwd        string `json:"cwd"`
+		Safeguards []struct {
+			Context struct {
+				Home string `json:"home_dir"`
+			} `json:"classifier_context"`
+		} `json:"safeguards"`
+	}
+	if err := json.Unmarshal(data, &subagents); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range subagents {
+		fixtures.Samples = append(fixtures.Samples, homeFixture{Batch: "subagent/" + s.Host, Cwd: s.Cwd, Home: s.Safeguards[0].Context.Home})
 	}
 	base := t.TempDir()
 	wp, mp, hp := filepath.Join(base, "project"), filepath.Join(base, "memory"), filepath.Join(base, "home")
@@ -1090,6 +1110,10 @@ func TestVpsHomeMappings(t *testing.T) {
 			mem := strings.TrimRight(strings.ReplaceAll(f.Memory, `\`, "/"), "/")
 			original := map[string]string{"home": f.Home + "/.codex/config.toml", "memory": mem + "/MEMORY.md", "project": strings.ReplaceAll(f.Cwd, `\`, "/") + "/src/main.ts"}
 			virtual := map[string]string{"home": hp + "/.codex/config.toml", "memory": mp + "/MEMORY.md", "project": wp + "/src/main.ts"}
+			if f.Memory == "" {
+				delete(original, "memory")
+				delete(virtual, "memory")
+			}
 			system := "CWD: " + f.Cwd + "\n" + f.Declaration
 			body := map[string]any{"messages": []any{}, "input": []any{}}
 			switch protocol {
@@ -1099,6 +1123,9 @@ func TestVpsHomeMappings(t *testing.T) {
 				body["messages"] = []any{map[string]string{"role": "system", "content": system}}
 			case "responses":
 				body["instructions"] = system
+			}
+			if f.Memory == "" {
+				body["safeguards"] = []any{map[string]any{"type": "dangerous_tool_use", "classifier_context": map[string]any{"home_dir": f.Home, "live_cwd": f.Cwd, "rules": map[string]any{"deny": []string{"erase"}}}}}
 			}
 			for turn := range 2 {
 				if turn == 1 {
@@ -1124,8 +1151,26 @@ func TestVpsHomeMappings(t *testing.T) {
 					if reject != nil {
 						t.Fatalf("%s %s reject: %+v", f.Batch, protocol, reject)
 					}
-					if turn == 0 && !strings.Contains(string(out), mp) {
+					if turn == 0 && f.Memory != "" && !strings.Contains(string(out), mp) {
 						t.Fatal("memory declaration not normalized")
+					}
+					if turn == 0 && f.Memory == "" {
+						var sent struct {
+							Safeguards []struct {
+								Context struct {
+									Home  string              `json:"home_dir"`
+									Live  string              `json:"live_cwd"`
+									Rules map[string][]string `json:"rules"`
+								} `json:"classifier_context"`
+							} `json:"safeguards"`
+						}
+						if err := json.Unmarshal(out, &sent); err != nil {
+							t.Fatal(err)
+						}
+						c := sent.Safeguards[0].Context
+						if c.Home != hp || c.Live != wp || len(c.Rules["deny"]) != 1 || c.Rules["deny"][0] != "erase" {
+							t.Fatal("fallback HOME/cwd or permission rules changed incorrectly")
+						}
 					}
 					if turn == 1 && !strings.Contains(string(out), hp) {
 						t.Fatal("saved HOME mapping not reused")
@@ -1166,6 +1211,11 @@ func TestVpsHomeMappings(t *testing.T) {
 					w, done = r.Wrap(rec)
 					w.Header().Set("Content-Type", "text/event-stream")
 					text := virtual["home"] + " " + virtual["memory"] + " " + virtual["project"]
+					wantText := original["home"] + " " + original["memory"] + " " + original["project"]
+					if f.Memory == "" {
+						text = virtual["home"] + " " + virtual["project"]
+						wantText = original["home"] + " " + original["project"]
+					}
 					for _, char := range text {
 						var event any
 						switch protocol {
@@ -1196,7 +1246,7 @@ func TestVpsHomeMappings(t *testing.T) {
 							joined.WriteString(e["delta"].(string))
 						}
 					}
-					if joined.String() != original["home"]+" "+original["memory"]+" "+original["project"] {
+					if joined.String() != wantText {
 						t.Fatalf("%s %s SSE mismatch: %q", f.Batch, protocol, joined.String())
 					}
 				}()

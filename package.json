@@ -1,6 +1,6 @@
 {
   "name": "magpie-session-control",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Limit daily newly admitted Magpie client sessions",
   "type": "module",
   "license": "MIT",
