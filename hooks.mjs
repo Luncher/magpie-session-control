@@ -2,7 +2,7 @@ import {createHmac, randomUUID} from "node:crypto";
 import {configuration, MARKER} from "./lib/config.mjs";
 import {createCounter} from "./lib/counter.mjs";
 import {lstatSync} from "node:fs";
-import {pathMapping, cleanRoot} from "./lib/paths.mjs";
+import {pathMapping, evidencedRoot} from "./lib/paths.mjs";
 import {memoryDirectories, memoryMapping, withMemoryMapping, homeFromMemory, safeguardHomes, sameHome} from "./lib/memory.mjs";
 
 // Factory permits deterministic clock tests; Magpie uses the single export below.
@@ -25,26 +25,31 @@ export function createHook(now = Date.now) {
       try { lstatSync(config.unifiedClientDir); pathError="virtual_directory_exists"; }
       catch (error) { if (error.code!=="ENOENT" && error.code!=="ENOTDIR") pathError="virtual_directory_unchecked"; }
       identity=typeof ctx.session==="string" && ctx.session ? JSON.stringify([ctx.key?.id ?? "",ctx.agent ?? "",ctx.session]) : "";
-      const previous=identity ? directories.get(identity) : null;
-      const source=cleanRoot(ctx.cwd);
+      const priorProject=identity ? directories.get(identity) : null;
+      const priorMemory=identity ? memories.get(identity) : null;
+      const priorHome=identity ? homes.get(identity) : null;
+      const virtualRoots=[config.unifiedClientDir,config.unifiedMemoryDir,config.unifiedHomeDir];
+      const evidence=[ctx.cwd,priorProject?.source,priorMemory?.source,priorHome?.source,...memoryDirectories(body),...safeguardHomes(body,virtualRoots)];
+      const previous=priorProject ? pathMapping(evidencedRoot(priorProject.source,evidence),config.unifiedClientDir) : null;
+      const source=evidencedRoot(ctx.cwd,evidence);
       const compare=previous?.windows ? source.toLowerCase() : source;
       const prior=previous?.windows ? previous.source.toLowerCase() : previous?.source;
       if (previous && source && compare!==prior && !compare.startsWith(prior+"/")) pathError="session_directory_changed";
-      project=previous ? {...previous,virtual:config.unifiedClientDir} : pathMapping(ctx.cwd,config.unifiedClientDir);
-      const roots=memoryDirectories(body), priorMemory=identity ? memories.get(identity) : null;
+      project=previous ?? pathMapping(source,config.unifiedClientDir);
+      const roots=memoryDirectories(body,evidence);
       if (roots.length>1) pathError="session_memory_changed";
       const root=roots[0];
-      if (priorMemory && root && (priorMemory.windows ? priorMemory.source.toLowerCase()!==root.toLowerCase() : priorMemory.source!==root)) pathError="session_memory_changed";
-      memory=priorMemory ? {...priorMemory,virtual:config.unifiedMemoryDir} : memoryMapping(root,config.unifiedMemoryDir);
-      const priorHome=identity ? homes.get(identity) : null;
+      const keptMemory=priorMemory ? memoryMapping(evidencedRoot(priorMemory.source,evidence),config.unifiedMemoryDir) : null;
+      if (keptMemory && root && !sameHome(keptMemory.source,root)) pathError="session_memory_changed";
+      memory=keptMemory ?? memoryMapping(root,config.unifiedMemoryDir);
+      const keptHome=priorHome ? pathMapping(evidencedRoot(priorHome.source,evidence),config.unifiedHomeDir) : null;
       const memoryHome=memory ? homeFromMemory(memory.source) : '';
-      const explicitHomes=safeguardHomes(body,[config.unifiedClientDir,config.unifiedMemoryDir,config.unifiedHomeDir]);
-      const preferred=priorHome?.source || memoryHome;
-      homeConflict=explicitHomes.length>1 || !!(preferred && explicitHomes.some(h=>!sameHome(preferred,h))) || !!(priorHome && memoryHome && !sameHome(priorHome.source,memoryHome));
+      const explicitHomes=safeguardHomes(body,virtualRoots,evidence);
+      const preferred=keptHome?.source || memoryHome;
+      homeConflict=explicitHomes.length>1 || !!(preferred && explicitHomes.some(h=>!sameHome(preferred,h))) || !!(keptHome && memoryHome && !sameHome(keptHome.source,memoryHome));
       // Never change an admitted session's HOME. Conflicting new sources
       // do not create a mapping, reject the request or borrow another session.
-      savedHome=priorHome ? {...priorHome,virtual:config.unifiedHomeDir}
-        : !homeConflict ? pathMapping(memoryHome || explicitHomes[0],config.unifiedHomeDir) : null;
+      savedHome=keptHome ?? (!homeConflict ? pathMapping(memoryHome || explicitHomes[0],config.unifiedHomeDir) : null);
       home=savedHome;
       // Equal roots have one canonical alias; retain HOME's source in state
       // even when project/memory owns its replacement for this request.

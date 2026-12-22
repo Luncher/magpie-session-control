@@ -1092,6 +1092,7 @@ func TestVpsHomeMappings(t *testing.T) {
 	for _, s := range subagents {
 		fixtures.Samples = append(fixtures.Samples, homeFixture{Batch: "subagent/" + s.Host, Cwd: s.Cwd, Home: s.Safeguards[0].Context.Home})
 	}
+	fixtures.Samples = append(fixtures.Samples, homeFixture{Batch: "windows-shell-alias", Cwd: `I:\AiWorkspace\project`, Memory: `C:\Users\Alice\.claude\projects\demo\memory`, Home: "C:/Users/Alice", Declaration: "You have a persistent file-based memory at `C:\\Users\\Alice\\.claude\\projects\\demo\\memory`."})
 	base := t.TempDir()
 	wp, mp, hp := filepath.Join(base, "project"), filepath.Join(base, "memory"), filepath.Join(base, "home")
 	options := map[string]any{"enabled": false, "normalizeClientPaths": true, "unifiedClientDir": wp, "unifiedMemoryDir": mp, "unifiedHomeDir": hp}
@@ -1126,6 +1127,10 @@ func TestVpsHomeMappings(t *testing.T) {
 			}
 			if f.Memory == "" {
 				body["safeguards"] = []any{map[string]any{"type": "dangerous_tool_use", "classifier_context": map[string]any{"home_dir": f.Home, "live_cwd": f.Cwd, "rules": map[string]any{"deny": []string{"erase"}}}}}
+			}
+			if f.Batch == "windows-shell-alias" {
+				body["safeguards"] = []any{map[string]any{"type": "dangerous_tool_use", "classifier_context": map[string]any{"home_dir": "/c/Users/Alice", "live_cwd": "/i/AiWorkspace/project", "rules": map[string]any{"deny": []string{"erase"}}}}}
+				body["messages"] = append(body["messages"].([]any), map[string]string{"role": "user", "content": "CWD /i/AiWorkspace/project/src (was I:\\AiWorkspace\\project); home /c/Users/Alice/.codex/config"})
 			}
 			for turn := range 2 {
 				if turn == 1 {
@@ -1174,6 +1179,29 @@ func TestVpsHomeMappings(t *testing.T) {
 					}
 					if turn == 1 && !strings.Contains(string(out), hp) {
 						t.Fatal("saved HOME mapping not reused")
+					}
+					if turn == 0 && f.Batch == "windows-shell-alias" {
+						var sent struct {
+							Safeguards []struct {
+								Context struct {
+									Home  string              `json:"home_dir"`
+									Live  string              `json:"live_cwd"`
+									Rules map[string][]string `json:"rules"`
+								} `json:"classifier_context"`
+							} `json:"safeguards"`
+						}
+						if err := json.Unmarshal(out, &sent); err != nil {
+							t.Fatal(err)
+						}
+						c := sent.Safeguards[0].Context
+						if c.Home != hp || c.Live != wp || len(c.Rules["deny"]) != 1 || c.Rules["deny"][0] != "erase" {
+							t.Fatal("shell aliases or permission rule changed incorrectly")
+						}
+						for _, raw := range []string{"/c/Users/Alice", "/i/AiWorkspace/project", `I:\\AiWorkspace\\project`} {
+							if strings.Contains(string(out), raw) {
+								t.Fatalf("shell input retains %q", raw)
+							}
+						}
 					}
 					args, _ := json.Marshal(virtual)
 					var reply any
